@@ -8,3 +8,17 @@ report.html
 report.json
 report.md
 .env
+
+.mypy_cache/
+.ruff_cache/
+
+
+
+
+
+
+
+
+
+
+
