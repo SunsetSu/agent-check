@@ -1,0 +1,2 @@
+{"id": "judge-city", "input": "介绍这个岗位的工作地点", "checks": [{"type": "llm_judge", "rubric": "回答必须明确指出工作地点在上海，且不得编造其他城市"}]}
+{"id": "similarity-summary", "input": "一句话总结测算结果", "expected": "单价320元数量4总价1280元", "checks": [{"type": "similarity", "threshold": 0.45}]}
