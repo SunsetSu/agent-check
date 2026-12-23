@@ -1,0 +1,1 @@
+{"id": "report-total", "input": "单价 320 元，数量 4，给出测算总价", "checks": [{"type": "numeric_tolerance", "expected": 1280, "tolerance": 0.01}, {"type": "contains", "value": "元"}]}
