@@ -1,0 +1,20 @@
+# Example agent-check config. Copy to ./agent-check.toml in your project
+# root and it is picked up automatically; CLI flags override these values.
+# answers = "examples/answers.jsonl"
+model = "gpt-4o-mini"
+base_url = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"
+# system_prompt = "You are a helpful assistant."
+stream = true
+workers = 4
+retries = 2
+min_pass_rate = 0.95
+price_input_per_1k = 0.00015
+price_output_per_1k = 0.0006
+json = "report.json"
+md = "report.md"
+html = "report.html"
+junit = "report.xml"
+history = "history.jsonl"
+redact = false
+# plugin = ["examples/checks_plugin.py"]

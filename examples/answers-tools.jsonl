@@ -1,0 +1,3 @@
+{"id": "book-flight", "output": "已订好明天上海到北京的机票。", "latency_ms": 1500, "tool_calls": [{"name": "search_flights", "arguments": {"from": "上海", "to": "北京", "date": "tomorrow"}}, {"name": "book_flight", "arguments": {"flight": "MU5101"}}]}
+{"id": "weather-then-report", "output": "报告已生成。", "latency_ms": 2100, "tool_calls": [{"name": "get_weather", "arguments": {"city": "上海"}}, {"name": "log_event", "arguments": {}}, {"name": "generate_report", "arguments": {"template": "sales"}}]}
+{"id": "parallel-lookup", "output": "查到了。", "latency_ms": 900, "tool_calls": [{"function": {"name": "get_orders", "arguments": "{\"limit\": 5, \"customer_id\": 42}"}}, {"function": {"name": "get_customer", "arguments": "{\"customer_id\": 42}"}}]}

@@ -1,0 +1,4 @@
+{"_meta": {"dataset_version": "tools-v1"}}
+{"id": "book-flight", "input": "帮我订明天上海到北京的机票，先查航班再下单", "checks": [{"type": "tool_calls", "mode": "exact", "expected": [{"name": "search_flights", "arguments": {"from": "上海", "to": "北京"}}, {"name": "book_flight"}]}, {"type": "contains", "value": "已订"}]}
+{"id": "weather-then-report", "input": "查一下上海天气，然后生成测算报告", "checks": [{"type": "tool_calls", "mode": "subsequence", "expected": [{"name": "get_weather", "arguments": {"city": "上海"}}, {"name": "generate_report"}]}]}
+{"id": "parallel-lookup", "input": "同时查客户信息和历史订单", "checks": [{"type": "tool_calls", "mode": "set", "expected": [{"name": "get_customer"}, {"name": "get_orders", "arguments": {"limit": 5}}]}]}
