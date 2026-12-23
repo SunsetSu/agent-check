@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-check"
-version = "0.1.0"
-description = "Golden-set acceptance testing for LLM/Agent outputs: deterministic checks, latency, and HTML/Markdown/JSON reports."
+version = "0.2.0"
+description = "Golden-set acceptance testing for LLM/Agent outputs: HTTP runner, LLM-as-judge, similarity, cost tracking, baseline comparison, and HTML/Markdown/JSON reports."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

@@ -1,5 +1,9 @@
 # agent-check ✅
 
+[![CI](https://github.com/SunsetSu/agent-check/actions/workflows/ci.yml/badge.svg)](https://github.com/SunsetSu/agent-check/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+
 **Golden-set acceptance testing for LLM / Agent outputs.**
 
 > “能跑”不等于“正确”。AI 生成的代码和回答，默认不可信，直到被测试证明。
@@ -18,9 +22,13 @@ same golden set.
 - 📋 Golden cases in JSONL: input + a list of checks per case
 - 🔍 Deterministic checks: `contains`, `not_contains`, `equals`, `regex`,
   `json_keys`, `numeric_tolerance`, `min_length`, `max_latency_ms`
-- ▶️ Two runners: evaluate saved answers, or run any shell command per case
-  (input on stdin, stdout is the output) — wrap your Agent, a script, or an
-  API call
+- 🧠 Semantic checks: `similarity` (character n-gram cosine, Chinese and
+  English, zero dependencies) and `llm_judge` (rubric-based LLM-as-judge)
+- ▶️ Three runners: saved answers, any shell command per case (input on
+  stdin), or a direct OpenAI-compatible HTTP API call (`--model`)
+- 💰 Token and cost tracking with per-1K-token pricing
+- 📉 Baseline comparison: `--baseline report.json` lists regressed /
+  improved cases and fails CI when a case regresses
 - 📊 Reports in JSON, Markdown, and a standalone HTML page
 - 🚦 CI-friendly exit code with `--min-pass-rate`
 - 🐳 Dockerfile included; zero runtime dependencies (Python ≥ 3.10 stdlib)
@@ -37,6 +45,14 @@ agent-check run examples/cases.jsonl \
 
 # Or run your own agent/script per case (input via stdin)
 agent-check run examples/cases.jsonl --cmd "python my_agent.py"
+
+# Or call an OpenAI-compatible API directly (OpenAI / DeepSeek / Qwen / vLLM...)
+export OPENAI_API_KEY=sk-...
+agent-check run examples/cases-judge.jsonl \
+  --model gpt-4o-mini \
+  --judge-model gpt-4o-mini \
+  --price-input-per-1k 0.00015 --price-output-per-1k 0.0006 \
+  --baseline report.json --json report.json --html report.html
 ```
 
 Output:
@@ -79,6 +95,8 @@ Answers file (when using `--answers`), one per line:
 | `numeric_tolerance` | some number in the output is within `tolerance` of `expected` |
 | `min_length` | output length at least `value` characters |
 | `max_latency_ms` | recorded latency at most `value` ms |
+| `similarity` | n-gram cosine similarity to `reference` (or case `expected`) at least `threshold` |
+| `llm_judge` | a judge model scores the answer against `rubric` (needs `--judge-model`) |
 
 ## Use it in CI
 
@@ -107,10 +125,19 @@ pytest -q
 
 ## Roadmap
 
-- [ ] OpenAI-compatible HTTP runner (base URL + model + API key via env)
-- [ ] Cost tracking per case (tokens × price)
-- [ ] Baseline comparison: diff two reports and flag regressions
-- [ ] Semantic similarity check (embedding-based, optional dependency)
+- [x] OpenAI-compatible HTTP runner (base URL + model + API key via env)
+- [x] Cost tracking per case (tokens × price)
+- [x] Baseline comparison: diff two reports and flag regressions
+- [x] Semantic similarity check (n-gram cosine; embedding-based optional later)
+- [ ] Async/concurrent case execution for large golden sets
+- [ ] Multi-turn conversation cases
+- [ ] Publish to PyPI
+
+## Contributing
+
+Issues and PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+If agent-check saves you from a silent quality regression, a ⭐ helps
+other people find it.
 
 ## License
 
