@@ -46,3 +46,61 @@ def test_run_with_command():
     results = run_with_command(cases, "cat")
     assert results[0].passed
     assert results[0].latency_ms is not None
+
+
+def test_similarity_check():
+    from agent_check.core import text_similarity
+
+    assert text_similarity("工作地点在上海", "工作地点在上海") == 1.0
+    assert text_similarity("工作地点在上海", "完全无关的内容xyz") < 0.3
+    case = {"id": "sim", "expected": "该岗位的工作地点在上海，薪资面议",
+            "checks": [{"type": "similarity", "threshold": 0.5}]}
+    assert evaluate_case(case, "岗位工作地点在上海，薪资面议").passed
+    assert not evaluate_case(case, "今天天气不错").passed
+
+
+def test_cost_tracking():
+    from agent_check.core import Pricing
+
+    pricing = Pricing(input_per_1k=0.001, output_per_1k=0.002)
+    cases = [{"id": "a", "checks": [{"type": "contains", "value": "ok"}]}]
+    answers = [{"id": "a", "output": "ok", "prompt_tokens": 1000, "completion_tokens": 500}]
+    results = run_with_answers(cases, answers, pricing=pricing)
+    assert results[0].cost == 0.002
+    summary = summarize(results)
+    assert summary["total_tokens"] == 1500
+    assert summary["total_cost"] == 0.002
+
+
+def test_llm_judge_with_fake_judge():
+    def fake_judge(case, output, check):
+        return ("上海" in output), "judge: mentions Shanghai" if "上海" in output else "judge: missing"
+
+    case = {"id": "j", "input": "岗位在哪", "checks": [
+        {"type": "llm_judge", "rubric": "回答必须指出工作地点在上海"}]}
+    assert evaluate_case(case, "在上海", judge=fake_judge).passed
+    assert not evaluate_case(case, "在北京", judge=fake_judge).passed
+    # Without a judge configured the check fails loudly instead of passing silently.
+    assert not evaluate_case(case, "在上海").passed
+
+
+def test_baseline_comparison():
+    from agent_check.compare import compare_to_baseline
+
+    cases = [
+        {"id": "keep", "checks": [{"type": "contains", "value": "x"}]},
+        {"id": "regress", "checks": [{"type": "contains", "value": "x"}]},
+        {"id": "improve", "checks": [{"type": "contains", "value": "x"}]},
+    ]
+    answers = [
+        {"id": "keep", "output": "x"},
+        {"id": "regress", "output": "nope"},
+        {"id": "improve", "output": "x"},
+    ]
+    results = run_with_answers(cases, answers)
+    comparison = compare_to_baseline(
+        results, {"keep": True, "regress": True, "improve": False, "gone": True}
+    )
+    assert comparison["regressed"] == ["regress"]
+    assert comparison["improved"] == ["improve"]
+    assert comparison["removed_cases"] == ["gone"]
