@@ -10,21 +10,31 @@ from .core import (
     summarize,
     text_similarity,
 )
-from .http_runner import ChatClient, make_llm_judge, run_with_http
+from .http_runner import (
+    ApiError,
+    ChatClient,
+    calibrate_judge,
+    make_embedder,
+    make_llm_judge,
+    run_with_http,
+)
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = [
+    "ApiError",
     "ChatClient",
     "Pricing",
+    "__version__",
+    "calibrate_judge",
     "compare_to_baseline",
     "evaluate_case",
     "load_baseline",
     "load_jsonl",
+    "make_embedder",
     "make_llm_judge",
     "run_with_answers",
     "run_with_command",
     "run_with_http",
     "summarize",
     "text_similarity",
-    "__version__",
 ]

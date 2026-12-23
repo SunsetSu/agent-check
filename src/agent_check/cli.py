@@ -6,7 +6,7 @@ import sys
 
 from .compare import compare_to_baseline, format_comparison, load_baseline
 from .core import Pricing, load_jsonl, run_with_answers, run_with_command, summarize
-from .http_runner import ChatClient, make_llm_judge, run_with_http
+from .http_runner import ChatClient, calibrate_judge, make_embedder, make_llm_judge, run_with_http
 from .report import to_html, to_json, to_markdown
 
 
@@ -34,7 +34,14 @@ def main(argv: list[str] | None = None) -> int:
                      help="environment variable holding the API key")
     run.add_argument("--system-prompt", help="system prompt for the HTTP runner")
     run.add_argument("--judge-model",
-                     help="model for llm_judge checks (same base URL / key env)")
+                     help="model(s) for llm_judge checks, comma-separated for "
+                          "majority voting (same base URL / key env)")
+    run.add_argument("--embedding-model",
+                     help="model for embedding_similarity checks")
+    run.add_argument("--workers", type=int, default=1,
+                     help="concurrent HTTP cases (default 1)")
+    run.add_argument("--retries", type=int, default=2,
+                     help="retries on rate-limit/server/network errors")
     run.add_argument("--price-input-per-1k", type=float, default=0.0,
                      help="input token price per 1K tokens, for cost tracking")
     run.add_argument("--price-output-per-1k", type=float, default=0.0,
@@ -50,25 +57,56 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--md", dest="md_path", help="write Markdown report to this path")
     run.add_argument("--html", dest="html_path", help="write HTML report to this path")
 
+    cal = sub.add_parser("calibrate", help="measure judge agreement with human labels")
+    cal.add_argument("calibration", help="JSONL with input/output/rubric/expected_passed")
+    cal.add_argument("--judge-model", required=True,
+                     help="judge model(s), comma-separated for majority voting")
+    cal.add_argument("--base-url", default="https://api.openai.com/v1")
+    cal.add_argument("--api-key-env", default="OPENAI_API_KEY")
+    cal.add_argument("--min-agreement", type=float, default=0.8,
+                     help="exit non-zero below this agreement rate (default 0.8)")
+
     args = parser.parse_args(argv)
+
+    def build_judge(models: str, base_url: str, key_env: str, timeout: float = 120.0):
+        clients = [
+            ChatClient(base_url, m.strip(), key_env, timeout)
+            for m in models.split(",") if m.strip()
+        ]
+        return make_llm_judge(clients[0] if len(clients) == 1 else clients)
+
+    if args.command == "calibrate":
+        judge = build_judge(args.judge_model, args.base_url, args.api_key_env)
+        result = calibrate_judge(judge, load_jsonl(args.calibration))
+        print(f"Judge agreement: {result['agreed']}/{result['total']} "
+              f"({result['agreement_rate']:.1%})")
+        for d in result["disagreements"]:
+            print(f"DISAGREE expected={d['expected_passed']} judge={d['judge_passed']} "
+                  f"input={d['input']!r} {d['detail']}")
+        return 0 if result["agreement_rate"] >= args.min_agreement else 1
+
     cases = load_jsonl(args.cases)
     pricing = Pricing(args.price_input_per_1k, args.price_output_per_1k)
     judge = None
     if args.judge_model:
-        judge = make_llm_judge(
-            ChatClient(args.base_url, args.judge_model, args.api_key_env, args.timeout)
+        judge = build_judge(args.judge_model, args.base_url, args.api_key_env, args.timeout)
+    embedder = None
+    if args.embedding_model:
+        embedder = make_embedder(
+            ChatClient(args.base_url, args.embedding_model, args.api_key_env, args.timeout)
         )
 
     if args.answers:
-        results = run_with_answers(cases, load_jsonl(args.answers), judge=judge, pricing=pricing)
+        results = run_with_answers(cases, load_jsonl(args.answers), judge=judge, pricing=pricing, embedder=embedder)
     elif args.cmd:
-        results = run_with_command(cases, args.cmd, timeout=args.timeout, judge=judge)
+        results = run_with_command(cases, args.cmd, timeout=args.timeout, judge=judge, embedder=embedder)
     else:
         client = ChatClient(
             args.base_url, args.model, args.api_key_env, args.timeout,
-            system_prompt=args.system_prompt,
+            system_prompt=args.system_prompt, retries=args.retries,
         )
-        results = run_with_http(cases, client, judge=judge, pricing=pricing)
+        results = run_with_http(cases, client, judge=judge, pricing=pricing,
+                                embedder=embedder, workers=args.workers)
 
     comparison = None
     if args.baseline:
@@ -87,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     for r in results:
         mark = "PASS" if r.passed else "FAIL"
         detail = r.error or "; ".join(
-            c.detail for c in r.checks if not c.passed or c.type in ("similarity", "llm_judge")
+            c.detail for c in r.checks if not c.passed or c.type in ("similarity", "embedding_similarity", "llm_judge")
         )
         print(f"[{mark}] {r.case_id}" + (f" - {detail}" if detail else ""))
     print(

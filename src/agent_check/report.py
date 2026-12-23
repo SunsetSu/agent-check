@@ -37,11 +37,11 @@ def to_markdown(results: list[CaseResult], comparison: dict[str, Any] | None = N
     lines = [
         "# agent-check report",
         "",
-        f"- Total: {s['total']}  Passed: {s['passed']}  Failed: {s['failed']}  "
-        f"Pass rate: {s['pass_rate']:.1%}",
+        (f"- Total: {s['total']}  Passed: {s['passed']}  Failed: {s['failed']}  "
+        f"Pass rate: {s['pass_rate']:.1%}"),
         f"- Avg latency: {s['avg_latency_ms']} ms  Max latency: {s['max_latency_ms']} ms",
-        f"- Tokens: {s['total_tokens']} (prompt {s['prompt_tokens']} + completion {s['completion_tokens']})  "
-        f"Total cost: {s['total_cost']}  Avg cost/case: {s['avg_cost_per_case']}",
+        (f"- Tokens: {s['total_tokens']} (prompt {s['prompt_tokens']} + completion {s['completion_tokens']})  "
+        f"Total cost: {s['total_cost']}  Avg cost/case: {s['avg_cost_per_case']}"),
         "",
         "| Case | Result | Latency (ms) | Failed checks |",
         "| --- | --- | --- | --- |",
@@ -59,8 +59,8 @@ def to_markdown(results: list[CaseResult], comparison: dict[str, Any] | None = N
                   f"- Pass rate: {comparison['baseline_pass_rate']:.1%} -> {comparison['current_pass_rate']:.1%}",
                   f"- Regressed: {', '.join(comparison['regressed']) or 'none'}",
                   f"- Improved: {', '.join(comparison['improved']) or 'none'}",
-                  f"- New: {', '.join(comparison['new_cases']) or 'none'}  "
-                  f"Removed: {', '.join(comparison['removed_cases']) or 'none'}"]
+                  (f"- New: {', '.join(comparison['new_cases']) or 'none'}  "
+                   f"Removed: {', '.join(comparison['removed_cases']) or 'none'}")]
     return "\n".join(lines) + "\n"
 
 
@@ -81,11 +81,11 @@ def to_html(results: list[CaseResult], comparison: dict[str, Any] | None = None)
             'border-radius:999px;font-weight:600">FAIL</span>'
         )
         rows.append(
-            "<tr>"
+            f'<tr data-status="{"pass" if r.passed else "fail"}">'
             f"<td>{html.escape(r.case_id)}</td><td>{badge}</td>"
             f"<td>{'' if r.latency_ms is None else round(r.latency_ms)}</td>"
             f"<td>{failed}</td>"
-            f"<td><pre>{html.escape(r.output[:500])}</pre></td>"
+            f"<td><details><summary>output</summary><pre>{html.escape(r.output)}</pre></details></td>"
             "</tr>"
         )
     comparison_html = ""
@@ -126,8 +126,20 @@ pre{{white-space:pre-wrap;margin:0;font-size:12px;color:#57606a}}
 <div class="card"><b>{s['total_cost']}</b>total cost</div>
 </div>
 {comparison_html}
+<p>
+<button onclick="filterRows('all')">All</button>
+<button onclick="filterRows('pass')">Passed</button>
+<button onclick="filterRows('fail')">Failed</button>
+<input id="q" placeholder="Search cases..." oninput="searchRows(this.value)">
+</p>
 <table><thead><tr><th>Case</th><th>Result</th><th>Latency (ms)</th>
 <th>Failed checks</th><th>Output</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table>
-</main></body></html>
+</main>
+<script>
+function filterRows(s){{document.querySelectorAll('tbody tr').forEach(function(r){{
+r.style.display=(s==='all'||r.dataset.status===s)?'':'none';}});}}
+function searchRows(q){{q=q.toLowerCase();document.querySelectorAll('tbody tr').forEach(function(r){{
+r.style.display=r.textContent.toLowerCase().includes(q)?'':'none';}});}}
+</script></body></html>
 """

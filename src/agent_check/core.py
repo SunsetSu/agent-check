@@ -13,11 +13,14 @@ import re
 import subprocess
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 # A judge takes (case, output, check) and returns (passed, detail).
 Judge = Callable[[dict[str, Any], str, dict[str, Any]], "tuple[bool, str]"]
+# An embedder takes a text and returns a vector.
+Embedder = Callable[[str], list[float]]
 
 
 @dataclass
@@ -101,6 +104,7 @@ def _check(
     output: str,
     latency_ms: float | None,
     judge: Judge | None,
+    embedder: Embedder | None = None,
 ) -> CheckResult:
     kind = str(check.get("type", "")).strip()
     value = check.get("value")
@@ -129,13 +133,13 @@ def _check(
             ok = any(abs(n - expected) <= tolerance for n in numbers)
             return CheckResult(kind, ok, "" if ok else f"no number within {tolerance} of {expected}")
         if kind == "max_latency_ms":
-            limit = float(value)
+            limit = float(str(value))
             if latency_ms is None:
                 return CheckResult(kind, False, "latency not recorded")
             ok = latency_ms <= limit
             return CheckResult(kind, ok, "" if ok else f"latency {latency_ms:.0f}ms > {limit:.0f}ms")
         if kind == "min_length":
-            ok = len(output.strip()) >= int(value)
+            ok = len(output.strip()) >= int(str(value))
             return CheckResult(kind, ok, "" if ok else f"output shorter than {value} characters")
         if kind == "similarity":
             reference = str(check.get("reference") or case.get("expected") or "")
@@ -147,6 +151,24 @@ def _check(
             return CheckResult(
                 kind, ok, f"similarity {score:.2f} (threshold {threshold:.2f})"
             )
+        if kind == "embedding_similarity":
+            reference = str(check.get("reference") or case.get("expected") or "")
+            threshold = float(check.get("threshold", 0.8))
+            if not reference:
+                return CheckResult(kind, False, "embedding_similarity needs a reference text")
+            if embedder is None:
+                return CheckResult(
+                    kind, False,
+                    "embedding_similarity needs an embedding model (--embedding-model)",
+                )
+            va, vb = embedder(output), embedder(reference)
+            dot = sum(x * y for x, y in zip(va, vb))
+            norm = math.sqrt(sum(x * x for x in va)) * math.sqrt(sum(y * y for y in vb))
+            score = round(dot / norm, 4) if norm else 0.0
+            return CheckResult(
+                kind, score >= threshold,
+                f"embedding similarity {score:.2f} (threshold {threshold:.2f})",
+            )
         if kind == "llm_judge":
             if judge is None:
                 return CheckResult(
@@ -155,7 +177,7 @@ def _check(
             passed, detail = judge(case, output, check)
             return CheckResult(kind, passed, detail)
         return CheckResult(kind or "unknown", False, f"unknown check type: {kind!r}")
-    except Exception as exc:  # a broken check is a failed check, never a crash
+    except Exception as exc:  # noqa: BLE001 - a broken check is a failed check, never a crash
         return CheckResult(kind or "unknown", False, f"check error: {exc}")
 
 
@@ -164,11 +186,12 @@ def evaluate_case(
     output: str,
     latency_ms: float | None = None,
     judge: Judge | None = None,
+    embedder: Embedder | None = None,
     prompt_tokens: int | None = None,
     completion_tokens: int | None = None,
     pricing: Pricing | None = None,
 ) -> CaseResult:
-    checks = [_check(c, case, output, latency_ms, judge) for c in case.get("checks", [])]
+    checks = [_check(c, case, output, latency_ms, judge, embedder) for c in case.get("checks", [])]
     return CaseResult(
         case_id=str(case.get("id", "")),
         passed=all(c.passed for c in checks),
@@ -186,6 +209,7 @@ def run_with_answers(
     answers: list[dict[str, Any]],
     judge: Judge | None = None,
     pricing: Pricing | None = None,
+    embedder: Embedder | None = None,
 ) -> list[CaseResult]:
     by_id = {str(a.get("id", "")): a for a in answers}
     results: list[CaseResult] = []
@@ -203,6 +227,7 @@ def run_with_answers(
                 str(answer.get("output", "")),
                 float(latency) if latency is not None else None,
                 judge=judge,
+                embedder=embedder,
                 prompt_tokens=answer.get("prompt_tokens", usage.get("prompt_tokens")),
                 completion_tokens=answer.get(
                     "completion_tokens", usage.get("completion_tokens")
@@ -218,6 +243,7 @@ def run_with_command(
     command: str,
     timeout: float = 60.0,
     judge: Judge | None = None,
+    embedder: Embedder | None = None,
 ) -> list[CaseResult]:
     """Run a shell command per case; the case input is passed on stdin."""
     results: list[CaseResult] = []
@@ -228,6 +254,7 @@ def run_with_command(
             proc = subprocess.run(
                 command,
                 shell=True,
+                check=False,
                 input=str(case.get("input", "")),
                 capture_output=True,
                 text=True,
@@ -240,7 +267,7 @@ def run_with_command(
                                error=f"command exited {proc.returncode}: {proc.stderr.strip()[:300]}")
                 )
                 continue
-            results.append(evaluate_case(case, proc.stdout.strip(), latency_ms, judge=judge))
+            results.append(evaluate_case(case, proc.stdout.strip(), latency_ms, judge=judge, embedder=embedder))
         except subprocess.TimeoutExpired:
             results.append(CaseResult(case_id, False, error=f"command timed out after {timeout}s"))
     return results
@@ -266,3 +293,22 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
         "total_cost": round(sum(costs), 6) if costs else None,
         "avg_cost_per_case": round(sum(costs) / len(costs), 6) if costs else None,
     }
+
+
+def case_messages(case: dict[str, Any], system_prompt: str | None = None) -> list[dict[str, str]]:
+    """Build chat messages for a case, supporting multi-turn conversations.
+
+    A case may define "messages": [{"role": "user", "content": ...}, ...]
+    for multi-turn Agent evaluation; otherwise its "input" is one user turn.
+    """
+    messages: list[dict[str, str]] = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    if case.get("messages"):
+        messages.extend(
+            {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+            for m in case["messages"]
+        )
+    else:
+        messages.append({"role": "user", "content": str(case.get("input", ""))})
+    return messages

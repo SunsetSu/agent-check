@@ -41,8 +41,8 @@ def compare_to_baseline(
 
 def format_comparison(comparison: dict[str, Any]) -> str:
     lines = [
-        f"Baseline pass rate: {comparison['baseline_pass_rate']:.1%} -> "
-        f"current {comparison['current_pass_rate']:.1%}"
+        (f"Baseline pass rate: {comparison['baseline_pass_rate']:.1%} -> "
+        f"current {comparison['current_pass_rate']:.1%}")
     ]
     if comparison["regressed"]:
         lines.append(f"REGRESSED ({len(comparison['regressed'])}): "
