@@ -1,17 +1,23 @@
 """Core evaluation logic for agent-check.
 
 A golden case describes an input and a list of checks. An answer provides the
-model/agent output for that case. Evaluation is deterministic and dependency
-free so it can run anywhere, including CI.
+model/agent output for that case. Evaluation is dependency free so it can run
+anywhere, including CI. Checks range from deterministic string assertions to
+semantic similarity and LLM-as-judge scoring.
 """
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import time
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
+
+# A judge takes (case, output, check) and returns (passed, detail).
+Judge = Callable[[dict[str, Any], str, dict[str, Any]], "tuple[bool, str]"]
 
 
 @dataclass
@@ -29,6 +35,26 @@ class CaseResult:
     latency_ms: float | None = None
     checks: list[CheckResult] = field(default_factory=list)
     error: str = ""
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    cost: float | None = None
+
+
+@dataclass
+class Pricing:
+    """Price per 1K tokens, in whatever currency the user reports in."""
+
+    input_per_1k: float = 0.0
+    output_per_1k: float = 0.0
+
+    def cost(self, prompt_tokens: int | None, completion_tokens: int | None) -> float | None:
+        if prompt_tokens is None and completion_tokens is None:
+            return None
+        return round(
+            (prompt_tokens or 0) / 1000 * self.input_per_1k
+            + (completion_tokens or 0) / 1000 * self.output_per_1k,
+            6,
+        )
 
 
 def load_jsonl(path: str) -> list[dict[str, Any]]:
@@ -45,7 +71,37 @@ def load_jsonl(path: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _check(check: dict[str, Any], output: str, latency_ms: float | None) -> CheckResult:
+def _ngrams(text: str, n: int = 2) -> Counter:
+    cleaned = re.sub(r"\s+", "", text.lower())
+    if len(cleaned) < n:
+        return Counter(cleaned)
+    return Counter(cleaned[i : i + n] for i in range(len(cleaned) - n + 1))
+
+
+def text_similarity(a: str, b: str) -> float:
+    """Character n-gram cosine similarity in [0, 1].
+
+    Works reasonably for both Chinese and English without any embedding
+    model or dependency. It measures surface-semantic overlap, not deep
+    meaning; use an LLM judge when meaning matters more than wording.
+    """
+    va, vb = _ngrams(a), _ngrams(b)
+    if not va or not vb:
+        return 0.0
+    dot = sum(va[k] * vb[k] for k in va.keys() & vb.keys())
+    norm = math.sqrt(sum(v * v for v in va.values())) * math.sqrt(
+        sum(v * v for v in vb.values())
+    )
+    return round(dot / norm, 4) if norm else 0.0
+
+
+def _check(
+    check: dict[str, Any],
+    case: dict[str, Any],
+    output: str,
+    latency_ms: float | None,
+    judge: Judge | None,
+) -> CheckResult:
     kind = str(check.get("type", "")).strip()
     value = check.get("value")
     try:
@@ -81,23 +137,56 @@ def _check(check: dict[str, Any], output: str, latency_ms: float | None) -> Chec
         if kind == "min_length":
             ok = len(output.strip()) >= int(value)
             return CheckResult(kind, ok, "" if ok else f"output shorter than {value} characters")
+        if kind == "similarity":
+            reference = str(check.get("reference") or case.get("expected") or "")
+            threshold = float(check.get("threshold", 0.6))
+            if not reference:
+                return CheckResult(kind, False, "similarity check needs a reference text")
+            score = text_similarity(output, reference)
+            ok = score >= threshold
+            return CheckResult(
+                kind, ok, f"similarity {score:.2f} (threshold {threshold:.2f})"
+            )
+        if kind == "llm_judge":
+            if judge is None:
+                return CheckResult(
+                    kind, False, "llm_judge check needs a judge model (--judge-model)"
+                )
+            passed, detail = judge(case, output, check)
+            return CheckResult(kind, passed, detail)
         return CheckResult(kind or "unknown", False, f"unknown check type: {kind!r}")
     except Exception as exc:  # a broken check is a failed check, never a crash
         return CheckResult(kind or "unknown", False, f"check error: {exc}")
 
 
-def evaluate_case(case: dict[str, Any], output: str, latency_ms: float | None = None) -> CaseResult:
-    checks = [_check(c, output, latency_ms) for c in case.get("checks", [])]
+def evaluate_case(
+    case: dict[str, Any],
+    output: str,
+    latency_ms: float | None = None,
+    judge: Judge | None = None,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    pricing: Pricing | None = None,
+) -> CaseResult:
+    checks = [_check(c, case, output, latency_ms, judge) for c in case.get("checks", [])]
     return CaseResult(
         case_id=str(case.get("id", "")),
         passed=all(c.passed for c in checks),
         output=output,
         latency_ms=latency_ms,
         checks=checks,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cost=pricing.cost(prompt_tokens, completion_tokens) if pricing else None,
     )
 
 
-def run_with_answers(cases: list[dict[str, Any]], answers: list[dict[str, Any]]) -> list[CaseResult]:
+def run_with_answers(
+    cases: list[dict[str, Any]],
+    answers: list[dict[str, Any]],
+    judge: Judge | None = None,
+    pricing: Pricing | None = None,
+) -> list[CaseResult]:
     by_id = {str(a.get("id", "")): a for a in answers}
     results: list[CaseResult] = []
     for case in cases:
@@ -107,13 +196,29 @@ def run_with_answers(cases: list[dict[str, Any]], answers: list[dict[str, Any]])
             results.append(CaseResult(case_id, False, error="no answer for this case"))
             continue
         latency = answer.get("latency_ms")
+        usage = answer.get("usage") or {}
         results.append(
-            evaluate_case(case, str(answer.get("output", "")), float(latency) if latency is not None else None)
+            evaluate_case(
+                case,
+                str(answer.get("output", "")),
+                float(latency) if latency is not None else None,
+                judge=judge,
+                prompt_tokens=answer.get("prompt_tokens", usage.get("prompt_tokens")),
+                completion_tokens=answer.get(
+                    "completion_tokens", usage.get("completion_tokens")
+                ),
+                pricing=pricing,
+            )
         )
     return results
 
 
-def run_with_command(cases: list[dict[str, Any]], command: str, timeout: float = 60.0) -> list[CaseResult]:
+def run_with_command(
+    cases: list[dict[str, Any]],
+    command: str,
+    timeout: float = 60.0,
+    judge: Judge | None = None,
+) -> list[CaseResult]:
     """Run a shell command per case; the case input is passed on stdin."""
     results: list[CaseResult] = []
     for case in cases:
@@ -135,7 +240,7 @@ def run_with_command(cases: list[dict[str, Any]], command: str, timeout: float =
                                error=f"command exited {proc.returncode}: {proc.stderr.strip()[:300]}")
                 )
                 continue
-            results.append(evaluate_case(case, proc.stdout.strip(), latency_ms))
+            results.append(evaluate_case(case, proc.stdout.strip(), latency_ms, judge=judge))
         except subprocess.TimeoutExpired:
             results.append(CaseResult(case_id, False, error=f"command timed out after {timeout}s"))
     return results
@@ -145,6 +250,9 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
     total = len(results)
     passed = sum(1 for r in results if r.passed)
     latencies = [r.latency_ms for r in results if r.latency_ms is not None]
+    prompt_tokens = sum(r.prompt_tokens or 0 for r in results)
+    completion_tokens = sum(r.completion_tokens or 0 for r in results)
+    costs = [r.cost for r in results if r.cost is not None]
     return {
         "total": total,
         "passed": passed,
@@ -152,4 +260,9 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
         "pass_rate": round(passed / total, 4) if total else 0.0,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else None,
         "max_latency_ms": round(max(latencies), 1) if latencies else None,
+        "prompt_tokens": prompt_tokens or None,
+        "completion_tokens": completion_tokens or None,
+        "total_tokens": (prompt_tokens + completion_tokens) or None,
+        "total_cost": round(sum(costs), 6) if costs else None,
+        "avg_cost_per_case": round(sum(costs) / len(costs), 6) if costs else None,
     }

@@ -8,14 +8,18 @@ from typing import Any
 from .core import CaseResult, summarize
 
 
-def to_json(results: list[CaseResult]) -> str:
+def to_json(results: list[CaseResult], comparison: dict[str, Any] | None = None) -> str:
     payload: dict[str, Any] = {
         "summary": summarize(results),
+        "comparison": comparison,
         "cases": [
             {
                 "id": r.case_id,
                 "passed": r.passed,
                 "latency_ms": r.latency_ms,
+                "prompt_tokens": r.prompt_tokens,
+                "completion_tokens": r.completion_tokens,
+                "cost": r.cost,
                 "output": r.output,
                 "error": r.error,
                 "checks": [
@@ -28,7 +32,7 @@ def to_json(results: list[CaseResult]) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def to_markdown(results: list[CaseResult]) -> str:
+def to_markdown(results: list[CaseResult], comparison: dict[str, Any] | None = None) -> str:
     s = summarize(results)
     lines = [
         "# agent-check report",
@@ -36,6 +40,8 @@ def to_markdown(results: list[CaseResult]) -> str:
         f"- Total: {s['total']}  Passed: {s['passed']}  Failed: {s['failed']}  "
         f"Pass rate: {s['pass_rate']:.1%}",
         f"- Avg latency: {s['avg_latency_ms']} ms  Max latency: {s['max_latency_ms']} ms",
+        f"- Tokens: {s['total_tokens']} (prompt {s['prompt_tokens']} + completion {s['completion_tokens']})  "
+        f"Total cost: {s['total_cost']}  Avg cost/case: {s['avg_cost_per_case']}",
         "",
         "| Case | Result | Latency (ms) | Failed checks |",
         "| --- | --- | --- | --- |",
@@ -48,10 +54,17 @@ def to_markdown(results: list[CaseResult]) -> str:
             f"| {r.case_id} | {'PASS' if r.passed else 'FAIL'} | "
             f"{'' if r.latency_ms is None else round(r.latency_ms)} | {failed} |"
         )
+    if comparison:
+        lines += ["", "## Baseline comparison", "",
+                  f"- Pass rate: {comparison['baseline_pass_rate']:.1%} -> {comparison['current_pass_rate']:.1%}",
+                  f"- Regressed: {', '.join(comparison['regressed']) or 'none'}",
+                  f"- Improved: {', '.join(comparison['improved']) or 'none'}",
+                  f"- New: {', '.join(comparison['new_cases']) or 'none'}  "
+                  f"Removed: {', '.join(comparison['removed_cases']) or 'none'}"]
     return "\n".join(lines) + "\n"
 
 
-def to_html(results: list[CaseResult]) -> str:
+def to_html(results: list[CaseResult], comparison: dict[str, Any] | None = None) -> str:
     s = summarize(results)
     rows = []
     for r in results:
@@ -74,6 +87,15 @@ def to_html(results: list[CaseResult]) -> str:
             f"<td>{failed}</td>"
             f"<td><pre>{html.escape(r.output[:500])}</pre></td>"
             "</tr>"
+        )
+    comparison_html = ""
+    if comparison:
+        regressed = ", ".join(comparison["regressed"]) or "none"
+        improved = ", ".join(comparison["improved"]) or "none"
+        comparison_html = (
+            '<div class="card" style="margin:0 0 16px">'
+            f"<b>Baseline {comparison['baseline_pass_rate']:.1%} -> {comparison['current_pass_rate']:.1%}</b>"
+            f"Regressed: {html.escape(regressed)}<br>Improved: {html.escape(improved)}</div>"
         )
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -100,7 +122,10 @@ pre{{white-space:pre-wrap;margin:0;font-size:12px;color:#57606a}}
 <div class="card"><b>{s['passed']}/{s['total']}</b>cases passed</div>
 <div class="card"><b>{s['avg_latency_ms']}</b>avg latency (ms)</div>
 <div class="card"><b>{s['max_latency_ms']}</b>max latency (ms)</div>
+<div class="card"><b>{s['total_tokens']}</b>total tokens</div>
+<div class="card"><b>{s['total_cost']}</b>total cost</div>
 </div>
+{comparison_html}
 <table><thead><tr><th>Case</th><th>Result</th><th>Latency (ms)</th>
 <th>Failed checks</th><th>Output</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table>
