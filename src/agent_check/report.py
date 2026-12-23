@@ -1,0 +1,108 @@
+"""Render evaluation results as JSON, Markdown, or a standalone HTML page."""
+from __future__ import annotations
+
+import html
+import json
+from typing import Any
+
+from .core import CaseResult, summarize
+
+
+def to_json(results: list[CaseResult]) -> str:
+    payload: dict[str, Any] = {
+        "summary": summarize(results),
+        "cases": [
+            {
+                "id": r.case_id,
+                "passed": r.passed,
+                "latency_ms": r.latency_ms,
+                "output": r.output,
+                "error": r.error,
+                "checks": [
+                    {"type": c.type, "passed": c.passed, "detail": c.detail} for c in r.checks
+                ],
+            }
+            for r in results
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def to_markdown(results: list[CaseResult]) -> str:
+    s = summarize(results)
+    lines = [
+        "# agent-check report",
+        "",
+        f"- Total: {s['total']}  Passed: {s['passed']}  Failed: {s['failed']}  "
+        f"Pass rate: {s['pass_rate']:.1%}",
+        f"- Avg latency: {s['avg_latency_ms']} ms  Max latency: {s['max_latency_ms']} ms",
+        "",
+        "| Case | Result | Latency (ms) | Failed checks |",
+        "| --- | --- | --- | --- |",
+    ]
+    for r in results:
+        failed = "; ".join(f"{c.type}: {c.detail}" for c in r.checks if not c.passed)
+        if r.error:
+            failed = (failed + "; " if failed else "") + r.error
+        lines.append(
+            f"| {r.case_id} | {'PASS' if r.passed else 'FAIL'} | "
+            f"{'' if r.latency_ms is None else round(r.latency_ms)} | {failed} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def to_html(results: list[CaseResult]) -> str:
+    s = summarize(results)
+    rows = []
+    for r in results:
+        failed = "<br>".join(
+            html.escape(f"{c.type}: {c.detail}") for c in r.checks if not c.passed
+        )
+        if r.error:
+            failed = (failed + "<br>" if failed else "") + html.escape(r.error)
+        badge = (
+            '<span style="background:#e6f4ea;color:#137333;padding:2px 10px;'
+            'border-radius:999px;font-weight:600">PASS</span>'
+            if r.passed
+            else '<span style="background:#fce8e6;color:#a50e0e;padding:2px 10px;'
+            'border-radius:999px;font-weight:600">FAIL</span>'
+        )
+        rows.append(
+            "<tr>"
+            f"<td>{html.escape(r.case_id)}</td><td>{badge}</td>"
+            f"<td>{'' if r.latency_ms is None else round(r.latency_ms)}</td>"
+            f"<td>{failed}</td>"
+            f"<td><pre>{html.escape(r.output[:500])}</pre></td>"
+            "</tr>"
+        )
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-check report</title>
+<style>
+body{{font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+margin:0;background:#f6f7f9;color:#1f2328}}
+main{{max-width:960px;margin:0 auto;padding:24px 16px 48px}}
+header{{background:linear-gradient(135deg,#2563eb,#7c3aed);color:#fff;
+border-radius:16px;padding:24px}}
+.cards{{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}}
+.card{{background:#fff;border-radius:12px;padding:14px 18px;min-width:130px;
+box-shadow:0 1px 3px rgba(0,0,0,.08)}}
+.card b{{font-size:26px;display:block}}
+table{{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden}}
+th,td{{text-align:left;padding:10px 12px;border-bottom:1px solid #eaecef;vertical-align:top}}
+pre{{white-space:pre-wrap;margin:0;font-size:12px;color:#57606a}}
+</style></head><body><main>
+<header><h1 style="margin:0">agent-check report</h1>
+<p style="margin:8px 0 0;opacity:.9">Golden-set acceptance results for your LLM / Agent</p></header>
+<div class="cards">
+<div class="card"><b>{s['pass_rate']:.1%}</b>pass rate</div>
+<div class="card"><b>{s['passed']}/{s['total']}</b>cases passed</div>
+<div class="card"><b>{s['avg_latency_ms']}</b>avg latency (ms)</div>
+<div class="card"><b>{s['max_latency_ms']}</b>max latency (ms)</div>
+</div>
+<table><thead><tr><th>Case</th><th>Result</th><th>Latency (ms)</th>
+<th>Failed checks</th><th>Output</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table>
+</main></body></html>
+"""
