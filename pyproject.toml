@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jokerlei-agent-check"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zero-dependency golden-set acceptance testing for LLM/Agent outputs. Five minutes to your first CI gate: HTTP runner, LLM-as-judge, cost tracking, baseline regression checks."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.0 - 2026-12-23
+
+- Tool-call trajectory checks (`tool_calls`): exact / subsequence / set
+  modes with argument-subset matching; actual calls from answers files
+  (`tool_calls` field, OpenAI wire format accepted) or parsed live from
+  HTTP responses
+- JUnit XML report (`--junit report.xml`) for Jenkins/GitLab/Azure CI
+- Config file support: `agent-check.toml` auto-discovered (or `--config`,
+  `--no-config` to disable); CLI flags override config values. Uses
+  `tomllib` on 3.11+ with a built-in subset parser fallback on 3.10
+- Dataset versioning and run history: `--history history.jsonl` appends
+  timestamp, dataset version (meta row `{"_meta": {"dataset_version": ...}}`)
+  and content hash, pass rate, latency/TTFT, cost; new
+  `agent-check history` subcommand prints the trend with pass-rate deltas
+- Plugin system: `--plugin checks.py` loads custom check functions
+  (`CHECKS` dict, `check_<name>` functions, or a single `check`) from
+  explicitly specified local files only, with clear load errors
+- Streaming HTTP runner (`--stream`): SSE parsing, per-case TTFT
+  (`ttft_ms`, average in reports), streamed tool-call assembly, new
+  `max_ttft_ms` check
+- PII redaction (`--redact`): masks emails, Chinese mobile numbers,
+  resident ID numbers, and bank cards in JSON/Markdown/HTML/JUnit
+  reports; off by default
+- README demo GIF (`docs/demo.gif`, generator in `docs/make_demo_gif.py`)
+- New examples: tool-call cases/answers, plugin checks, config file
+
 ## 0.3.0 - 2026-12-23
 
 - PyPI distribution name is `jokerlei-agent-check` (`agent-check` was too

@@ -12,6 +12,8 @@ that answers one question well — *did my prompt/model change break anything?*
 
 > “能跑”不等于“正确”。AI 生成的代码和回答，默认不可信，直到被测试证明。
 
+![agent-check demo](docs/demo.gif)
+
 `agent-check` is a tiny, dependency-free Python CLI that checks model/agent
 outputs against a golden set of cases with deterministic assertions, measures
 latency, and produces JSON / Markdown / HTML reports you can gate CI on.
@@ -37,7 +39,19 @@ same golden set.
 - 💬 Multi-turn conversation cases for Agent memory evaluation
 - ⚖️ Multi-judge majority voting plus judge calibration against human labels
 - 🧭 Optional embedding similarity for true semantic matching
-- 📊 Reports in JSON, Markdown, and a standalone HTML page
+- 🧭 Tool-call trajectory checks (`tool_calls`): exact / subsequence / set
+  matching with argument-subset matching, from answers files or live
+  OpenAI-style `tool_calls` responses
+- ⏱️ Streaming with TTFT: `--stream` records time-to-first-token per case,
+  gate it with `max_ttft_ms`
+- 📊 Reports in JSON, Markdown, standalone HTML, and JUnit XML (`--junit`)
+  for Jenkins/GitLab/Azure CI test reporting
+- ⚙️ Config file: `agent-check.toml` is auto-discovered, CLI flags win
+- 📈 Run history: `--history history.jsonl` + `agent-check history` shows
+  the pass-rate trend; datasets carry a version/hash fingerprint
+- 🔌 Custom checks: `--plugin checks.py` loads your own check functions
+- 🕶️ PII redaction: `--redact` masks emails, phone/ID/bank-card numbers
+  in every report format
 - 🚦 CI-friendly exit code with `--min-pass-rate`
 - 🐳 Dockerfile included; zero runtime dependencies (Python ≥ 3.10 stdlib)
 
@@ -107,6 +121,60 @@ Answers file (when using `--answers`), one per line:
 | `max_latency_ms` | recorded latency at most `value` ms |
 | `similarity` | n-gram cosine similarity to `reference` (or case `expected`) at least `threshold` |
 | `llm_judge` | a judge model scores the answer against `rubric` (needs `--judge-model`) |
+| `tool_calls` | tool-call trajectory matches `expected` (`mode`: `exact` / `subsequence` / `set`, arguments match by subset) |
+| `max_ttft_ms` | streaming time-to-first-token at most `value` ms (needs `--stream`) |
+| *your plugin* | any check name defined via `--plugin` (see below) |
+
+## Tool-call trajectory checks
+
+Final text is not the whole story for an Agent — check *what it did*:
+
+```json
+{"id": "book-flight", "input": "订明天上海到北京的机票", "checks": [
+  {"type": "tool_calls", "mode": "exact", "expected": [
+    {"name": "search_flights", "arguments": {"from": "上海", "to": "北京"}},
+    {"name": "book_flight"}]}]}
+```
+
+Expected arguments match by subset, so you pin only what matters. Actual
+calls come from the answers file (`"tool_calls": [...]`, OpenAI wire format
+accepted) or live from the HTTP runner. See `examples/cases-tools.jsonl`.
+
+## Streaming and TTFT
+
+```bash
+agent-check run cases.jsonl --model gpt-4o-mini --stream
+```
+
+Records time-to-first-token per case; reports show average TTFT and the
+`max_ttft_ms` check gates it in CI.
+
+## Config file, history, plugins, redaction
+
+```toml
+# agent-check.toml (auto-discovered; CLI flags override it)
+model = "gpt-4o-mini"
+stream = true
+min_pass_rate = 0.95
+junit = "report.xml"
+history = "history.jsonl"
+```
+
+```bash
+agent-check run cases.jsonl                 # uses agent-check.toml
+agent-check history history.jsonl           # pass-rate trend over runs
+agent-check run cases.jsonl --answers a.jsonl \
+  --plugin examples/checks_plugin.py        # custom check types
+agent-check run cases.jsonl --answers a.jsonl --redact --html report.html
+```
+
+A plugin is a local Python file defining `check_<name>(case, output,
+context) -> (passed, message)` functions (or a `CHECKS` dict); cases then
+use `{"type": "<name>"}`. Datasets can declare a version with a meta row
+`{"_meta": {"dataset_version": "v3"}}`; history records it plus a content
+hash, so dataset changes are visible in the trend. `--redact` masks
+emails, Chinese mobile/ID numbers, and bank cards in all report formats
+(best-effort regex, off by default).
 
 ## Use it in CI
 
@@ -145,8 +213,10 @@ pytest -q
 - [x] Multi-turn conversation cases
 - [x] Judge calibration and multi-judge voting
 - [x] PyPI trusted-publishing workflow (release to publish)
-- [ ] Publish first PyPI release
-- [ ] Tool-call trajectory checks for Agents
+- [x] Publish first PyPI release (`pip install jokerlei-agent-check`)
+- [x] Tool-call trajectory checks for Agents
+- [x] JUnit XML reports, config file, run history, plugin checks,
+  streaming TTFT, PII redaction
 
 ## Use case
 
