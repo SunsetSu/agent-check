@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-check — golden-set acceptance testing for LLM/Agent outputs</title>
+<meta name="description" content="Zero-dependency Python CLI that checks LLM/Agent outputs against a golden set: deterministic checks, LLM judge, tool-call trajectories, multi-model comparison, flaky detection, CI gates.">
+<style>
+:root{
+  --bg:#ffffff; --fg:#1f2328; --muted:#57606a; --card:#f6f7f9;
+  --border:#d8dee4; --accent:#2563eb; --accent2:#7c3aed;
+  --code-bg:#1f2430; --code-fg:#e6e6e6;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0d1117; --fg:#e6edf3; --muted:#9da7b1; --card:#161b22;
+    --border:#30363d; --accent:#58a6ff; --accent2:#bc8cff;
+    --code-bg:#161b22; --code-fg:#e6edf3;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,"Segoe UI","PingFang SC","Hiragino Sans GB",
+  "Microsoft YaHei","Noto Sans SC",sans-serif;line-height:1.7;font-size:16px}
+header{background:linear-gradient(135deg,var(--accent),var(--accent2));
+  color:#fff;padding:48px 20px 40px;text-align:center}
+header h1{margin:0;font-size:2.4rem;letter-spacing:.5px}
+header p{margin:10px auto 0;max-width:720px;opacity:.95}
+header .badges{margin-top:18px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+header .badges span{background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.35);
+  padding:2px 12px;border-radius:999px;font-size:.85rem}
+header a{color:#fff}
+main{max-width:860px;margin:0 auto;padding:24px 20px 64px}
+nav{display:flex;flex-wrap:wrap;gap:6px 14px;padding:14px 0;border-bottom:1px solid var(--border);
+  font-size:.92rem}
+nav a{color:var(--accent);text-decoration:none}
+nav a:hover{text-decoration:underline}
+h2{margin:40px 0 12px;font-size:1.5rem;border-bottom:1px solid var(--border);padding-bottom:6px}
+h3{margin:26px 0 8px;font-size:1.15rem}
+a{color:var(--accent)}
+code{background:var(--card);border:1px solid var(--border);border-radius:6px;
+  padding:1px 6px;font-size:.9em;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+pre{background:var(--code-bg);color:var(--code-fg);border-radius:12px;
+  padding:16px;overflow-x:auto;line-height:1.6}
+pre code{background:none;border:none;padding:0;color:inherit;font-size:.88rem}
+table{width:100%;border-collapse:collapse;margin:14px 0;display:block;overflow-x:auto}
+th,td{text-align:left;padding:8px 10px;border:1px solid var(--border);vertical-align:top}
+th{background:var(--card)}
+img.demo{width:100%;border-radius:12px;border:1px solid var(--border);margin:18px 0}
+.callout{background:var(--card);border:1px solid var(--border);border-left:4px solid var(--accent);
+  border-radius:10px;padding:12px 16px;margin:16px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:16px 0}
+.grid .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.grid .card b{display:block;margin-bottom:4px}
+footer{border-top:1px solid var(--border);color:var(--muted);text-align:center;
+  padding:24px 20px;font-size:.9rem}
+@media (max-width:600px){header h1{font-size:1.9rem}body{font-size:15px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>agent-check ✅</h1>
+  <p><strong>Golden-set acceptance testing for LLM / Agent outputs</strong> —
+     zero dependencies, five minutes to your first CI gate.</p>
+  <p>“能跑”不等于“正确”。AI 生成的代码和回答，默认不可信，直到被测试证明。</p>
+  <div class="badges">
+    <span>Python ≥ 3.10</span><span>Zero dependencies</span><span>MIT</span>
+    <span><a href="https://pypi.org/project/jokerlei-agent-check/">PyPI: jokerlei-agent-check</a></span>
+    <span><a href="https://github.com/SunsetSu/agent-check">GitHub</a></span>
+  </div>
+</header>
+<main>
+<nav>
+  <a href="#install">Install</a><a href="#quickstart">Quick start</a>
+  <a href="#cases">Golden cases</a><a href="#checks">Check types</a>
+  <a href="#trajectory">Tool-call trajectories</a><a href="#models">Compare models</a>
+  <a href="#flaky">Flaky detection</a><a href="#streaming">Streaming &amp; TTFT</a>
+  <a href="#config">Config &amp; history</a><a href="#plugins">Plugins</a>
+  <a href="#redaction">PII redaction</a><a href="#ci">CI</a>
+  <a href="#comparison">Comparison</a>
+</nav>
+
+<p>Promptfoo and DeepEval are powerful and heavy. agent-check is the opposite
+trade: one small CLI, standard library only, Chinese-and-English friendly,
+that answers one question well — <em>did my prompt/model change break anything?</em></p>
+
+<img class="demo" src="demo.gif" alt="agent-check demo: golden cases pass, then a prompt change regresses and CI is blocked">
+
+<div class="grid">
+  <div class="card"><b>📋 Golden cases</b>JSONL input + checks per case; deterministic, semantic, judge, and trajectory checks.</div>
+  <div class="card"><b>▶️ Three runners</b>Saved answers, any shell command, or an OpenAI-compatible HTTP API.</div>
+  <div class="card"><b>🧭 Trajectory checks</b>Verify what the Agent <em>did</em>: tool names, order, and arguments.</div>
+  <div class="card"><b>⚖️ Judge, calibrated</b>LLM-as-judge with multi-judge voting and agreement calibration.</div>
+  <div class="card"><b>📊 Model matrix</b>Same golden set across models: pass rate, latency, TTFT, tokens, cost.</div>
+  <div class="card"><b>🎲 Flaky detection</b>Repeat runs, per-case stability, and a CI gate on flakiness.</div>
+</div>
+
+<h2 id="install">Install</h2>
+<pre><code>pip install jokerlei-agent-check
+# or from source:
+git clone https://github.com/SunsetSu/agent-check
+cd agent-check &amp;&amp; pip install -e .</code></pre>
+<p>Requires Python ≥ 3.10. No runtime dependencies — the standard library is the whole stack.</p>
+
+<h2 id="quickstart">Quick start</h2>
+<pre><code># Evaluate saved answers against the golden set
+agent-check run examples/cases.jsonl \
+  --answers examples/answers.jsonl \
+  --html report.html --md report.md --json report.json
+
+# Or run your own agent/script per case (input via stdin)
+agent-check run examples/cases.jsonl --cmd "python my_agent.py"
+
+# Or call an OpenAI-compatible API directly (OpenAI / DeepSeek / Qwen / vLLM...)
+export OPENAI_API_KEY=sk-...
+agent-check run examples/cases-judge.jsonl \
+  --model gpt-4o-mini \
+  --judge-model gpt-4o-mini \
+  --price-input-per-1k 0.00015 --price-output-per-1k 0.0006 \
+  --baseline report.json --json report.json --html report.html</code></pre>
+<pre><code>[PASS] report-total
+[PASS] report-json
+[PASS] no-hallucinated-city
+[PASS] structured-summary
+
+4/4 passed (100.0%), avg latency 700.0 ms</code></pre>
+<p>Exit code is non-zero when the pass rate drops below
+<code>--min-pass-rate</code> (default 1.0), when a baseline case regresses,
+or when flakiness exceeds <code>--max-flaky-rate</code> — that is the CI gate.</p>
+
+<h2 id="cases">Golden cases</h2>
+<p>One JSON object per line. A case is an input plus the checks its output must pass:</p>
+<pre><code>{"id": "report-total", "input": "单价 320 元，数量 4，给出总价", "checks": [
+  {"type": "numeric_tolerance", "expected": 1280, "tolerance": 0.01},
+  {"type": "contains", "value": "元"},
+  {"type": "max_latency_ms", "value": 5000}
+]}</code></pre>
+<p>Multi-turn cases use <code>"messages": [{"role": "user", "content": ...}, ...]</code>
+instead of <code>input</code>. Datasets can declare a version with a meta row
+<code>{"_meta": {"dataset_version": "v3"}}</code>.</p>
+<p>Answers files (for <code>--answers</code>) are also JSONL, one per line:</p>
+<pre><code>{"id": "report-total", "output": "总价为 1280 元。", "latency_ms": 820}</code></pre>
+
+<h2 id="checks">Check types</h2>
+<table>
+<tr><th>Type</th><th>Meaning</th></tr>
+<tr><td><code>contains</code> / <code>not_contains</code></td><td>substring must / must not appear</td></tr>
+<tr><td><code>equals</code></td><td>trimmed output equals <code>value</code></td></tr>
+<tr><td><code>regex</code></td><td>output matches the regular expression</td></tr>
+<tr><td><code>json_keys</code></td><td>output parses as JSON and contains all listed keys</td></tr>
+<tr><td><code>numeric_tolerance</code></td><td>some number in the output is within <code>tolerance</code> of <code>expected</code></td></tr>
+<tr><td><code>min_length</code></td><td>output length at least <code>value</code> characters</td></tr>
+<tr><td><code>max_latency_ms</code></td><td>recorded latency at most <code>value</code> ms</td></tr>
+<tr><td><code>similarity</code></td><td>character n-gram cosine similarity to <code>reference</code> ≥ <code>threshold</code> (Chinese + English, no embedding model needed)</td></tr>
+<tr><td><code>embedding_similarity</code></td><td>embedding cosine similarity ≥ <code>threshold</code> (needs <code>--embedding-model</code>)</td></tr>
+<tr><td><code>llm_judge</code></td><td>a judge model scores the answer against <code>rubric</code> (needs <code>--judge-model</code>; comma-separate models for majority voting)</td></tr>
+<tr><td><code>tool_calls</code></td><td>tool-call trajectory matches <code>expected</code> (<code>exact</code> / <code>subsequence</code> / <code>set</code>, arguments by subset)</td></tr>
+<tr><td><code>max_ttft_ms</code></td><td>streaming time-to-first-token at most <code>value</code> ms (needs <code>--stream</code>)</td></tr>
+<tr><td><em>your plugin</em></td><td>any check name defined via <code>--plugin</code></td></tr>
+</table>
+<div class="callout">Before trusting a judge, calibrate it:
+<code>agent-check calibrate examples/calibration.jsonl --judge-model gpt-4o-mini</code>
+measures agreement with human labels and lists disagreements.</div>
+
+<h2 id="trajectory">Tool-call trajectory checks</h2>
+<p>Final text is not the whole story for an Agent — check <em>what it did</em>:</p>
+<pre><code>{"id": "book-flight", "input": "订明天上海到北京的机票", "checks": [
+  {"type": "tool_calls", "mode": "exact", "expected": [
+    {"name": "search_flights", "arguments": {"from": "上海", "to": "北京"}},
+    {"name": "book_flight"}]}]}</code></pre>
+<p>Expected arguments match by subset, so you pin only what matters.
+Modes: <code>exact</code> (same calls, same order), <code>subsequence</code>
+(expected calls in order, extras allowed), <code>set</code> (any order).
+Actual calls come from the answers file (<code>"tool_calls": [...]</code>,
+OpenAI wire format accepted) or live from the HTTP runner, including
+streamed tool calls. See <code>examples/cases-tools.jsonl</code>.</p>
+
+<h2 id="models">Compare models side by side</h2>
+<p>Run the same golden set against several models on one OpenAI-compatible
+endpoint and line them up: pass rate, average latency, average TTFT,
+tokens, total cost, and each model's failed cases.</p>
+<pre><code>agent-check compare-models cases.jsonl \
+  --models gpt-4o-mini,deepseek-chat,qwen-plus \
+  --base-url https://api.openai.com/v1 \
+  --stream --workers 4 \
+  --price gpt-4o-mini=0.00015/0.0006 \
+  --price-input-per-1k 0.001 --price-output-per-1k 0.002 \
+  --json matrix.json --md matrix.md</code></pre>
+<pre><code>Model          Pass  Rate   Avg ms  TTFT ms  Tokens   Cost
+-------------  ----  -----  ------  -------  ------  -----
+gpt-4o-mini    48/50  96.0%   820.0    210.0   15230  0.0042
+deepseek-chat  47/50  94.0%  1105.0    340.0   14980  0.0021
+qwen-plus      45/50  90.0%   640.0    180.0   16110  0.0030
+Failed [gpt-4o-mini]: refund-policy, edge-date
+Best model: gpt-4o-mini</code></pre>
+<p><code>--price MODEL=IN/OUT</code> sets per-model prices per 1K tokens
+(repeatable); the unified <code>--price-*-per-1k</code> values cover the
+rest. Models run sequentially, <code>--workers</code> parallelizes cases
+within each model. Add <code>--min-pass-rate 0.9</code> to fail CI when
+even the best model is below the bar. Judge, embedding, plugin, and
+<code>--redact</code> options work here too.</p>
+
+<h2 id="flaky">Flaky detection</h2>
+<p>LLM outputs wobble. A case that passed once may fail on the next run —
+<code>--repeat</code> finds those cases before your users do:</p>
+<pre><code>agent-check run cases.jsonl --model gpt-4o-mini \
+  --repeat 5 --max-flaky-rate 0.05 --json report.json</code></pre>
+<pre><code>[PASS] report-total - passed 5/5 runs
+[FAIL] refund-policy - passed 3/5 runs (flaky); missing substring: '7 天'
+
+49/50 passed (98.0%), avg latency 815.0 ms, tokens 76150, total cost 0.021
+Flaky: 1/50 cases (2.0%), avg stability 99.2% — refund-policy</code></pre>
+<p>A case counts as passed only when <em>every</em> run passes, so flakiness
+cannot hide behind a lucky run. Reports (terminal / JSON / Markdown /
+HTML / JUnit) carry per-case <code>runs</code>, <code>pass_count</code>,
+<code>flaky</code>, and <code>stability</code>, plus summary
+<code>flaky_rate</code> and <code>avg_stability</code>.
+<code>--max-flaky-rate</code> turns flakiness into a CI gate.
+<code>--repeat 1</code> (the default) behaves exactly as before.</p>
+
+<h2 id="streaming">Streaming and TTFT</h2>
+<pre><code>agent-check run cases.jsonl --model gpt-4o-mini --stream</code></pre>
+<p>Parses SSE, records time-to-first-token per case, assembles streamed
+tool calls, and shows average TTFT in reports. Gate it with the
+<code>max_ttft_ms</code> check. Concurrent execution (<code>--workers</code>)
+and retry/backoff on rate-limit/server/network errors (<code>--retries</code>)
+apply to both streaming and non-streaming runs; API errors are classified
+(auth / rate_limit / server / network / bad_response).</p>
+
+<h2 id="config">Config file and run history</h2>
+<pre><code># agent-check.toml (auto-discovered; CLI flags override it)
+model = "gpt-4o-mini"
+stream = true
+repeat = 3
+max_flaky_rate = 0.05
+min_pass_rate = 0.95
+junit = "report.xml"
+history = "history.jsonl"</code></pre>
+<pre><code>agent-check run cases.jsonl            # uses agent-check.toml
+agent-check history history.jsonl      # pass-rate trend over runs</code></pre>
+<p><code>--history</code> appends one record per run: timestamp, dataset
+version + content hash, pass rate, latency/TTFT, cost.
+<code>agent-check history</code> prints the trend with pass-rate deltas, so
+quality drift is visible across prompt/model changes. Baseline comparison
+(<code>--baseline report.json</code>) lists regressed / improved / new /
+removed cases and fails CI on regressions.</p>
+
+<h2 id="plugins">Plugin custom checks</h2>
+<pre><code>agent-check run cases.jsonl --answers a.jsonl \
+  --plugin examples/checks_plugin.py</code></pre>
+<p>A plugin is a local Python file defining
+<code>check_&lt;name&gt;(case, output, context) -&gt; (passed, message)</code>
+functions (or a <code>CHECKS</code> dict); cases then use
+<code>{"type": "&lt;name&gt;"}</code>. Context carries the check definition,
+latency, TTFT, and tool calls. Only files you explicitly name are loaded,
+and load errors are reported clearly.</p>
+
+<h2 id="redaction">PII redaction</h2>
+<pre><code>agent-check run cases.jsonl --answers a.jsonl --redact --html report.html</code></pre>
+<p><code>--redact</code> masks emails, Chinese mobile numbers, resident ID
+numbers, and bank cards in every report format (JSON / Markdown / HTML /
+JUnit, and model-comparison reports), keeping a few leading/trailing
+characters so cases stay debuggable. Best-effort regex, off by default.</p>
+
+<h2 id="ci">Use it in CI</h2>
+<pre><code>- run: pip install jokerlei-agent-check
+- run: agent-check run cases.jsonl --cmd "python my_agent.py" \
+    --min-pass-rate 0.95 --repeat 3 --max-flaky-rate 0.05 \
+    --junit report.xml --html report.html</code></pre>
+<p>Reports: JSON, Markdown, standalone interactive HTML (filter/search),
+and JUnit XML for Jenkins/GitLab/Azure test reporting. A Dockerfile is
+included for containerized runs.</p>
+
+<h2 id="comparison">How it compares</h2>
+<p>Promptfoo, DeepEval, and Ragas are mature and stronger in breadth,
+metric depth, and RAG-specific evaluation respectively. agent-check trades
+that breadth for zero dependencies, a readable codebase, trajectory
+checks, and a five-minute CI gate. The honest side-by-side lives in
+<a href="comparison.md">docs/comparison.md</a> — including where the
+others win.</p>
+
+<h2>Use case</h2>
+<p>See <a href="use-case.md">docs/use-case.md</a> for a runnable demo of
+catching a silent prompt regression with baseline comparison
+(<code>examples/regression/</code>).</p>
+
+<h2>Contributing</h2>
+<p>Issues and PRs are welcome — see
+<a href="https://github.com/SunsetSu/agent-check/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.
+If agent-check saves you from a silent quality regression, a ⭐ helps
+other people find it.</p>
+</main>
+<footer>
+  MIT © JokerLEI (SunsetSu) ·
+  <a href="https://github.com/SunsetSu/agent-check">GitHub</a> ·
+  <a href="https://pypi.org/project/jokerlei-agent-check/">PyPI</a> ·
+  Built with zero dependencies, like the tool itself.
+</footer>
+</body>
+</html>
