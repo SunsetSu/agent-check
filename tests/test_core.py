@@ -104,3 +104,40 @@ def test_baseline_comparison():
     assert comparison["regressed"] == ["regress"]
     assert comparison["improved"] == ["improve"]
     assert comparison["removed_cases"] == ["gone"]
+
+
+def test_embedding_similarity_with_fake_embedder():
+    def fake_embedder(text):
+        return [1.0, 0.0] if "上海" in text else [0.0, 1.0]
+
+    case = {"id": "emb", "expected": "工作地点在上海",
+            "checks": [{"type": "embedding_similarity", "threshold": 0.8}]}
+    assert evaluate_case(case, "岗位在上海", embedder=fake_embedder).passed
+    assert not evaluate_case(case, "岗位在北京", embedder=fake_embedder).passed
+    assert not evaluate_case(case, "岗位在上海").passed  # no embedder -> loud failure
+
+
+def test_case_messages_multiturn():
+    from agent_check.core import case_messages
+
+    case = {"messages": [{"role": "user", "content": "去上海"},
+                         {"role": "assistant", "content": "好的"},
+                         {"role": "user", "content": "去哪"}]}
+    messages = case_messages(case, system_prompt="sys")
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+    assert case_messages({"input": "hi"}) == [{"role": "user", "content": "hi"}]
+
+
+def test_judge_calibration():
+    from agent_check.http_runner import calibrate_judge
+
+    def judge(case, output, check):
+        return ("上海" in output), "fake"
+
+    result = calibrate_judge(judge, [
+        {"input": "在哪", "output": "在上海", "rubric": "指出上海", "expected_passed": True},
+        {"input": "在哪", "output": "在北京", "rubric": "指出上海", "expected_passed": False},
+        {"input": "在哪", "output": "在上海", "rubric": "指出上海", "expected_passed": False},
+    ])
+    assert result["agreed"] == 2
+    assert len(result["disagreements"]) == 1
