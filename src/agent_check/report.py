@@ -27,6 +27,11 @@ def to_json(
             {
                 "id": r.case_id,
                 "passed": r.passed,
+                "runs": r.runs,
+                "pass_count": r.effective_pass_count,
+                "pass_rate": round(r.pass_rate, 4),
+                "flaky": r.flaky,
+                "stability": round(r.stability, 4),
                 "latency_ms": r.latency_ms,
                 "ttft_ms": r.ttft_ms,
                 "tool_calls": r.tool_calls,
@@ -61,6 +66,13 @@ def to_markdown(
         f"- Avg TTFT: {s['avg_ttft_ms']} ms  Max TTFT: {s['max_ttft_ms']} ms",
         (f"- Tokens: {s['total_tokens']} (prompt {s['prompt_tokens']} + completion {s['completion_tokens']})  "
         f"Total cost: {s['total_cost']}  Avg cost/case: {s['avg_cost_per_case']}"),
+    ]
+    if s["repeat"] > 1:
+        lines.append(
+            f"- Repeat: {s['repeat']} runs/case  Flaky cases: {s['flaky_count']}"
+            f" ({s['flaky_rate']:.1%})  Avg stability: {s['avg_stability']:.1%}"
+        )
+    lines += [
         "",
         "| Case | Result | Latency (ms) | Failed checks |",
         "| --- | --- | --- | --- |",
@@ -69,10 +81,23 @@ def to_markdown(
         failed = "; ".join(f"{c.type}: {c.detail}" for c in r.checks if not c.passed)
         if r.error:
             failed = (failed + "; " if failed else "") + r.error
+        result = "PASS" if r.passed else "FAIL"
+        if r.runs > 1:
+            result += f" ({r.effective_pass_count}/{r.runs}" + (
+                ", flaky)" if r.flaky else ")"
+            )
         lines.append(
-            f"| {r.case_id} | {'PASS' if r.passed else 'FAIL'} | "
+            f"| {r.case_id} | {result} | "
             f"{'' if r.latency_ms is None else round(r.latency_ms)} | {failed} |"
         )
+    if s["repeat"] > 1 and s["flaky_cases"]:
+        lines += ["", "## Flaky cases", ""]
+        for r in results:
+            if r.flaky:
+                lines.append(
+                    f"- {r.case_id}: passed {r.effective_pass_count}/{r.runs} runs"
+                    f" (stability {r.stability:.1%})"
+                )
     if comparison:
         lines += ["", "## Baseline comparison", "",
                   f"- Pass rate: {comparison['baseline_pass_rate']:.1%} -> {comparison['current_pass_rate']:.1%}",
@@ -104,6 +129,15 @@ def to_html(
             else '<span style="background:#fce8e6;color:#a50e0e;padding:2px 10px;'
             'border-radius:999px;font-weight:600">FAIL</span>'
         )
+        if r.runs > 1:
+            label = f"{r.effective_pass_count}/{r.runs} runs"
+            if r.flaky:
+                badge += (
+                    ' <span style="background:#fef7e0;color:#b06000;padding:2px 10px;'
+                    f'border-radius:999px;font-weight:600">FLAKY {label}</span>'
+                )
+            else:
+                badge += f' <span style="color:#57606a">{label}</span>'
         rows.append(
             f'<tr data-status="{"pass" if r.passed else "fail"}">'
             f"<td>{html.escape(r.case_id)}</td><td>{badge}</td>"
@@ -111,6 +145,13 @@ def to_html(
             f"<td>{failed}</td>"
             f"<td><details><summary>output</summary><pre>{html.escape(r.output)}</pre></details></td>"
             "</tr>"
+        )
+    flaky_cards = ""
+    if s["repeat"] > 1:
+        flaky_cards = (
+            f'<div class="card"><b>{s["flaky_count"]} ({s["flaky_rate"]:.1%})</b>'
+            f'flaky cases (repeat {s["repeat"]}x)</div>'
+            f'<div class="card"><b>{s["avg_stability"]:.1%}</b>avg stability</div>'
         )
     comparison_html = ""
     if comparison:
@@ -149,6 +190,7 @@ pre{{white-space:pre-wrap;margin:0;font-size:12px;color:#57606a}}
 <div class="card"><b>{s['avg_ttft_ms']}</b>avg TTFT (ms)</div>
 <div class="card"><b>{s['total_tokens']}</b>total tokens</div>
 <div class="card"><b>{s['total_cost']}</b>total cost</div>
+{flaky_cards}
 </div>
 {comparison_html}
 <p>
@@ -198,6 +240,10 @@ def to_junit(
             lines.append(f"    <testcase {attrs}/>")
             continue
         messages = [f"{c.type}: {c.detail}" for c in r.checks if not c.passed]
+        if r.flaky:
+            messages.append(
+                f"flaky: passed {r.effective_pass_count}/{r.runs} runs"
+            )
         if r.error:
             messages.append(r.error)
         message = "; ".join(messages) or "failed"

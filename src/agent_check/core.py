@@ -46,6 +46,31 @@ class CaseResult:
     cost: float | None = None
     ttft_ms: float | None = None
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    # Flaky detection (--repeat N): how many times this case ran and how
+    # many of those runs passed. Defaults describe a single run, so
+    # repeat=1 results behave exactly as before.
+    runs: int = 1
+    pass_count: int | None = None
+
+    @property
+    def effective_pass_count(self) -> int:
+        return self.pass_count if self.pass_count is not None else int(self.passed)
+
+    @property
+    def pass_rate(self) -> float:
+        """Fraction of repeated runs that passed, in [0, 1]."""
+        return self.effective_pass_count / self.runs if self.runs else 0.0
+
+    @property
+    def flaky(self) -> bool:
+        """True when repeated runs disagree: sometimes pass, sometimes fail."""
+        return 0 < self.effective_pass_count < self.runs
+
+    @property
+    def stability(self) -> float:
+        """How consistent repeated runs are, in [0.5, 1] (1 = always same)."""
+        rate = self.pass_rate
+        return max(rate, 1.0 - rate)
 
 
 @dataclass
@@ -437,6 +462,59 @@ def run_with_command(
     return results
 
 
+def aggregate_repeats(run_results: list[list[CaseResult]]) -> list[CaseResult]:
+    """Collapse N repeated runs of the same cases into one result per case.
+
+    A case counts as passed only when every run passed (strict), so a
+    flaky case fails the gate instead of hiding behind a lucky run. The
+    representative output/checks come from the first failing run when one
+    exists (that is the run worth debugging), else the first run. Latency
+    and TTFT are averaged; tokens and cost are summed across runs.
+    """
+    if not run_results:
+        return []
+    if len(run_results) == 1:
+        return list(run_results[0])
+    aggregated: list[CaseResult] = []
+    for index, first in enumerate(run_results[0]):
+        runs = [batch[index] for batch in run_results if index < len(batch)]
+        pass_count = sum(1 for r in runs if r.passed)
+        representative = next((r for r in runs if not r.passed), runs[0])
+
+        def _avg(values: list[float]) -> float | None:
+            return round(sum(values) / len(values), 1) if values else None
+
+        def _sum_int(values: list[int]) -> int | None:
+            return sum(values) if values else None
+
+        costs = [r.cost for r in runs if r.cost is not None]
+        aggregated.append(
+            CaseResult(
+                case_id=first.case_id,
+                passed=pass_count == len(runs),
+                output=representative.output,
+                latency_ms=_avg(
+                    [r.latency_ms for r in runs if r.latency_ms is not None]
+                ),
+                checks=representative.checks,
+                error=representative.error,
+                prompt_tokens=_sum_int(
+                    [r.prompt_tokens for r in runs if r.prompt_tokens is not None]
+                ),
+                completion_tokens=_sum_int(
+                    [r.completion_tokens for r in runs
+                     if r.completion_tokens is not None]
+                ),
+                cost=round(sum(costs), 6) if costs else None,
+                ttft_ms=_avg([r.ttft_ms for r in runs if r.ttft_ms is not None]),
+                tool_calls=representative.tool_calls,
+                runs=len(runs),
+                pass_count=pass_count,
+            )
+        )
+    return aggregated
+
+
 def summarize(results: list[CaseResult]) -> dict[str, Any]:
     total = len(results)
     passed = sum(1 for r in results if r.passed)
@@ -445,6 +523,7 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
     completion_tokens = sum(r.completion_tokens or 0 for r in results)
     costs = [r.cost for r in results if r.cost is not None]
     ttfts = [r.ttft_ms for r in results if r.ttft_ms is not None]
+    flaky_cases = [r.case_id for r in results if r.flaky]
     return {
         "total": total,
         "passed": passed,
@@ -459,6 +538,13 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
         "avg_cost_per_case": round(sum(costs) / len(costs), 6) if costs else None,
         "avg_ttft_ms": round(sum(ttfts) / len(ttfts), 1) if ttfts else None,
         "max_ttft_ms": round(max(ttfts), 1) if ttfts else None,
+        "repeat": max((r.runs for r in results), default=1),
+        "flaky_cases": flaky_cases,
+        "flaky_count": len(flaky_cases),
+        "flaky_rate": round(len(flaky_cases) / total, 4) if total else 0.0,
+        "avg_stability": (
+            round(sum(r.stability for r in results) / total, 4) if total else None
+        ),
     }
 
 

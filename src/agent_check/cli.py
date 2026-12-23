@@ -7,7 +7,14 @@ from typing import Any
 
 from .compare import compare_to_baseline, format_comparison, load_baseline
 from .config import ConfigError, find_config, load_config
-from .core import Pricing, load_jsonl, run_with_answers, run_with_command, summarize
+from .core import (
+    Pricing,
+    aggregate_repeats,
+    load_jsonl,
+    run_with_answers,
+    run_with_command,
+    summarize,
+)
 from .history import (
     append_history,
     build_history_record,
@@ -16,6 +23,14 @@ from .history import (
     split_dataset_meta,
 )
 from .http_runner import ChatClient, calibrate_judge, make_embedder, make_llm_judge, run_with_http
+from .matrix import (
+    compare_models,
+    format_matrix,
+    matrix_to_json,
+    matrix_to_markdown,
+    parse_price_specs,
+    redact_matrix,
+)
 from .plugins import PluginError, load_plugins
 from .report import to_html, to_json, to_junit, to_markdown
 
@@ -44,6 +59,8 @@ DEFAULTS: dict[str, Any] = {
     "plugin": [],
     "stream": False,
     "redact": False,
+    "repeat": 1,
+    "max_flaky_rate": None,
 }
 
 
@@ -101,6 +118,58 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="load custom checks from a local Python file (repeatable)")
     run.add_argument("--redact", action="store_true", default=None,
                      help="mask PII (email/phone/ID/bank card) in reports")
+    run.add_argument("--repeat", type=int,
+                     help="run each case N times to detect flaky cases (default 1)")
+    run.add_argument("--max-flaky-rate", type=float,
+                     help="exit non-zero if the flaky-case rate exceeds this "
+                          "(CI gate for --repeat)")
+
+    cmp_models = sub.add_parser(
+        "compare-models",
+        help="run the same golden set against several models side by side",
+    )
+    cmp_models.add_argument("cases", help="golden cases file (JSONL)")
+    cmp_models.add_argument(
+        "--models", required=True,
+        help="comma-separated model names, e.g. gpt-4o-mini,deepseek-chat,qwen-plus",
+    )
+    cmp_models.add_argument("--base-url", default="https://api.openai.com/v1",
+                            help="OpenAI-compatible API base URL (default: OpenAI)")
+    cmp_models.add_argument("--api-key-env", default="OPENAI_API_KEY",
+                            help="environment variable holding the API key")
+    cmp_models.add_argument("--system-prompt", help="system prompt for all models")
+    cmp_models.add_argument("--stream", action="store_true",
+                            help="stream responses and record TTFT per model")
+    cmp_models.add_argument("--judge-model",
+                            help="model(s) for llm_judge checks, comma-separated")
+    cmp_models.add_argument("--embedding-model",
+                            help="model for embedding_similarity checks")
+    cmp_models.add_argument("--workers", type=int, default=1,
+                            help="concurrent cases within each model (default 1)")
+    cmp_models.add_argument("--retries", type=int, default=2,
+                            help="retries on rate-limit/server/network errors")
+    cmp_models.add_argument("--timeout", type=float, default=120.0,
+                            help="per-case timeout in seconds")
+    cmp_models.add_argument("--price-input-per-1k", type=float, default=0.0,
+                            help="unified input price per 1K tokens for all models")
+    cmp_models.add_argument("--price-output-per-1k", type=float, default=0.0,
+                            help="unified output price per 1K tokens for all models")
+    cmp_models.add_argument(
+        "--price", action="append", default=None, metavar="MODEL=IN/OUT",
+        help="per-model price per 1K tokens, e.g. --price gpt-4o=0.0025/0.01 "
+             "(repeatable; overrides the unified prices for that model)",
+    )
+    cmp_models.add_argument("--plugin", action="append", default=None, metavar="PATH",
+                            help="load custom checks from a local Python file")
+    cmp_models.add_argument("--redact", action="store_true",
+                            help="mask PII in the JSON/Markdown reports")
+    cmp_models.add_argument("--json", dest="json_path",
+                            help="write JSON comparison report to this path")
+    cmp_models.add_argument("--md", dest="md_path",
+                            help="write Markdown comparison report to this path")
+    cmp_models.add_argument("--min-pass-rate", type=float,
+                            help="exit non-zero if even the best model is below "
+                                 "this pass rate")
 
     cal = sub.add_parser("calibrate", help="measure judge agreement with human labels")
     cal.add_argument("calibration", help="JSONL with input/output/rubric/expected_passed")
@@ -131,8 +200,10 @@ def _resolve_run_args(args: argparse.Namespace) -> dict[str, Any]:
     # Numeric config values may arrive as int where float is expected.
     for key in ("price_input_per_1k", "price_output_per_1k", "timeout", "min_pass_rate"):
         values[key] = float(values[key])
-    for key in ("workers", "retries"):
+    for key in ("workers", "retries", "repeat"):
         values[key] = int(values[key])
+    if values["max_flaky_rate"] is not None:
+        values["max_flaky_rate"] = float(values["max_flaky_rate"])
     if isinstance(values["plugin"], str):
         values["plugin"] = [values["plugin"]]
     return values
@@ -161,6 +232,61 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "history":
         print(format_history(load_history(args.history_file), limit=args.limit))
+        return 0
+
+    if args.command == "compare-models":
+        models = [m.strip() for m in args.models.split(",") if m.strip()]
+        if len(models) < 2:
+            parser.error("compare-models needs at least two models in --models")
+        if len(set(models)) != len(models):
+            parser.error("compare-models --models contains duplicates")
+        try:
+            pricing_by_model = parse_price_specs(args.price)
+            plugins = load_plugins(list(args.plugin or []))
+        except (ValueError, PluginError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        cases, _meta = split_dataset_meta(load_jsonl(args.cases))
+        judge = None
+        if args.judge_model:
+            judge = build_judge(
+                args.judge_model, args.base_url, args.api_key_env, args.timeout
+            )
+        embedder = None
+        if args.embedding_model:
+            embedder = make_embedder(
+                ChatClient(args.base_url, args.embedding_model,
+                           args.api_key_env, args.timeout)
+            )
+        clients = [
+            ChatClient(
+                args.base_url, model, args.api_key_env, args.timeout,
+                system_prompt=args.system_prompt, retries=args.retries,
+                stream=bool(args.stream),
+            )
+            for model in models
+        ]
+        matrix = compare_models(
+            cases, clients, judge=judge, embedder=embedder,
+            workers=args.workers, plugins=plugins,
+            pricing_by_model=pricing_by_model,
+            default_pricing=Pricing(
+                args.price_input_per_1k, args.price_output_per_1k
+            ),
+        )
+        report_matrix = redact_matrix(matrix) if args.redact else matrix
+        if args.json_path:
+            with open(args.json_path, "w", encoding="utf-8") as fh:
+                fh.write(matrix_to_json(report_matrix))
+        if args.md_path:
+            with open(args.md_path, "w", encoding="utf-8") as fh:
+                fh.write(matrix_to_markdown(report_matrix))
+        print(format_matrix(matrix))
+        if args.min_pass_rate is not None:
+            best_rate = max(
+                entry["summary"]["pass_rate"] for entry in matrix["models"]
+            )
+            return 0 if best_rate >= args.min_pass_rate else 1
         return 0
 
     try:
@@ -196,26 +322,34 @@ def main(argv: list[str] | None = None) -> int:
                        opts["api_key_env"], opts["timeout"])
         )
 
-    if opts["answers"]:
-        results = run_with_answers(
-            cases, load_jsonl(opts["answers"]), judge=judge, pricing=pricing,
-            embedder=embedder, plugins=plugins,
-        )
-    elif opts["cmd"]:
-        results = run_with_command(
-            cases, opts["cmd"], timeout=opts["timeout"], judge=judge,
-            embedder=embedder, plugins=plugins,
-        )
-    else:
+    if opts["repeat"] < 1:
+        parser.error("--repeat must be at least 1")
+
+    def run_once():
+        if opts["answers"]:
+            return run_with_answers(
+                cases, load_jsonl(opts["answers"]), judge=judge, pricing=pricing,
+                embedder=embedder, plugins=plugins,
+            )
+        if opts["cmd"]:
+            return run_with_command(
+                cases, opts["cmd"], timeout=opts["timeout"], judge=judge,
+                embedder=embedder, plugins=plugins,
+            )
         client = ChatClient(
             opts["base_url"], opts["model"], opts["api_key_env"], opts["timeout"],
             system_prompt=opts["system_prompt"], retries=opts["retries"],
             stream=bool(opts["stream"]),
         )
-        results = run_with_http(
+        return run_with_http(
             cases, client, judge=judge, pricing=pricing, embedder=embedder,
             workers=opts["workers"], plugins=plugins,
         )
+
+    if opts["repeat"] == 1:
+        results = run_once()
+    else:
+        results = aggregate_repeats([run_once() for _ in range(opts["repeat"])])
 
     comparison = None
     if opts["baseline"]:
@@ -248,6 +382,12 @@ def main(argv: list[str] | None = None) -> int:
             c.detail for c in r.checks
             if not c.passed or c.type in ("similarity", "embedding_similarity", "llm_judge")
         )
+        if r.runs > 1:
+            detail = (
+                f"passed {r.effective_pass_count}/{r.runs} runs"
+                + (" (flaky)" if r.flaky else "")
+                + (f"; {detail}" if detail else "")
+            )
         print(f"[{mark}] {r.case_id}" + (f" - {detail}" if detail else ""))
     print(
         f"\n{s['passed']}/{s['total']} passed ({s['pass_rate']:.1%}), "
@@ -255,10 +395,26 @@ def main(argv: list[str] | None = None) -> int:
         + (f"avg TTFT {s['avg_ttft_ms']} ms, " if s["avg_ttft_ms"] is not None else "")
         + f"tokens {s['total_tokens']}, total cost {s['total_cost']}"
     )
+    if s["repeat"] > 1:
+        print(
+            f"Flaky: {s['flaky_count']}/{s['total']} cases "
+            f"({s['flaky_rate']:.1%}), avg stability {s['avg_stability']:.1%}"
+            + (f" — {', '.join(s['flaky_cases'])}" if s["flaky_cases"] else "")
+        )
     if comparison:
         print("\n" + format_comparison(comparison))
         if comparison["regressed"]:
             return 1
+    if (
+        opts["max_flaky_rate"] is not None
+        and s["flaky_rate"] > opts["max_flaky_rate"]
+    ):
+        print(
+            f"Flaky rate {s['flaky_rate']:.1%} exceeds "
+            f"--max-flaky-rate {opts['max_flaky_rate']:.1%}",
+            file=sys.stderr,
+        )
+        return 1
     return 0 if s["pass_rate"] >= opts["min_pass_rate"] else 1
 
 

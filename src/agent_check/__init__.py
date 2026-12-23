@@ -4,6 +4,7 @@ from .compare import compare_to_baseline, load_baseline
 from .config import ConfigError, load_config
 from .core import (
     Pricing,
+    aggregate_repeats,
     check_tool_calls,
     evaluate_case,
     load_jsonl,
@@ -28,11 +29,18 @@ from .http_runner import (
     make_llm_judge,
     run_with_http,
 )
+from .matrix import (
+    compare_models,
+    format_matrix,
+    matrix_to_json,
+    matrix_to_markdown,
+    parse_price_specs,
+)
 from .plugins import PluginError, load_plugins
 from .redact import redact_results, redact_text
 from .report import to_html, to_json, to_junit, to_markdown
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 __all__ = [
     "ApiError",
     "ChatClient",
@@ -40,14 +48,17 @@ __all__ = [
     "PluginError",
     "Pricing",
     "__version__",
+    "aggregate_repeats",
     "append_history",
     "build_history_record",
     "calibrate_judge",
     "check_tool_calls",
+    "compare_models",
     "compare_to_baseline",
     "dataset_hash",
     "evaluate_case",
     "format_history",
+    "format_matrix",
     "load_baseline",
     "load_config",
     "load_history",
@@ -55,7 +66,10 @@ __all__ = [
     "load_plugins",
     "make_embedder",
     "make_llm_judge",
+    "matrix_to_json",
+    "matrix_to_markdown",
     "normalize_tool_calls",
+    "parse_price_specs",
     "redact_results",
     "redact_text",
     "run_with_answers",

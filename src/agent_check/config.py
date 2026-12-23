@@ -52,6 +52,8 @@ CONFIG_KEYS = {
     "plugins": "plugin",
     "stream": "stream",
     "redact": "redact",
+    "repeat": "repeat",
+    "max_flaky_rate": "max_flaky_rate",
 }
 
 
