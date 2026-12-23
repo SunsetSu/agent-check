@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 - 2026-12-23
+
+- Concurrent HTTP execution (`--workers`) with retry/backoff on
+  rate-limit, server, and network errors (`--retries`); classified API
+  errors (auth / rate_limit / server / network / bad_response)
+- Multi-turn conversation cases (`messages` in golden cases)
+- Multi-judge majority voting (`--judge-model a,b,c`) and judge
+  calibration against human labels (`agent-check calibrate`)
+- Embedding similarity checks (`embedding_similarity`, `--embedding-model`)
+- Interactive HTML report: pass/fail filter, search, expandable outputs
+- CI now runs ruff and mypy; PyPI trusted-publishing workflow
+- Use-case doc with a runnable regression demo (`docs/use-case.md`)
+
 ## 0.2.0 - 2026-12-23
 
 - HTTP runner for any OpenAI-compatible chat API (`--model`, `--base-url`,

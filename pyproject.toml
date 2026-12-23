@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-check"
-version = "0.2.0"
-description = "Golden-set acceptance testing for LLM/Agent outputs: HTTP runner, LLM-as-judge, similarity, cost tracking, baseline comparison, and HTML/Markdown/JSON reports."
+version = "0.3.0"
+description = "Zero-dependency golden-set acceptance testing for LLM/Agent outputs. Five minutes to your first CI gate: HTTP runner, LLM-as-judge, cost tracking, baseline regression checks."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -22,3 +22,21 @@ agent-check = "agent_check.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "mypy", "build"]
+
+[project.urls]
+Homepage = "https://github.com/SunsetSu/agent-check"
+Repository = "https://github.com/SunsetSu/agent-check"
+Issues = "https://github.com/SunsetSu/agent-check/issues"
+Changelog = "https://github.com/SunsetSu/agent-check/blob/main/CHANGELOG.md"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_ignores = true

@@ -4,7 +4,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
-**Golden-set acceptance testing for LLM / Agent outputs.**
+**Golden-set acceptance testing for LLM / Agent outputs — zero dependencies, five minutes to your first CI gate.**
+
+Promptfoo and DeepEval are powerful and heavy. agent-check is the opposite
+trade: one small CLI, standard library only, Chinese-and-English friendly,
+that answers one question well — *did my prompt/model change break anything?*
 
 > “能跑”不等于“正确”。AI 生成的代码和回答，默认不可信，直到被测试证明。
 
@@ -29,6 +33,10 @@ same golden set.
 - 💰 Token and cost tracking with per-1K-token pricing
 - 📉 Baseline comparison: `--baseline report.json` lists regressed /
   improved cases and fails CI when a case regresses
+- ⚡ Concurrent execution with retry/backoff and classified API errors
+- 💬 Multi-turn conversation cases for Agent memory evaluation
+- ⚖️ Multi-judge majority voting plus judge calibration against human labels
+- 🧭 Optional embedding similarity for true semantic matching
 - 📊 Reports in JSON, Markdown, and a standalone HTML page
 - 🚦 CI-friendly exit code with `--min-pass-rate`
 - 🐳 Dockerfile included; zero runtime dependencies (Python ≥ 3.10 stdlib)
@@ -129,9 +137,17 @@ pytest -q
 - [x] Cost tracking per case (tokens × price)
 - [x] Baseline comparison: diff two reports and flag regressions
 - [x] Semantic similarity check (n-gram cosine; embedding-based optional later)
-- [ ] Async/concurrent case execution for large golden sets
-- [ ] Multi-turn conversation cases
-- [ ] Publish to PyPI
+- [x] Concurrent case execution with retry/backoff
+- [x] Multi-turn conversation cases
+- [x] Judge calibration and multi-judge voting
+- [x] PyPI trusted-publishing workflow (release to publish)
+- [ ] Publish first PyPI release
+- [ ] Tool-call trajectory checks for Agents
+
+## Use case
+
+See [docs/use-case.md](docs/use-case.md) for a runnable demo of catching
+a silent prompt regression with baseline comparison.
 
 ## Contributing
 
