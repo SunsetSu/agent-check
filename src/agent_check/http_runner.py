@@ -20,9 +20,11 @@ from .core import (
     CaseResult,
     Embedder,
     Judge,
+    PluginCheck,
     Pricing,
     case_messages,
     evaluate_case,
+    normalize_tool_calls,
 )
 
 
@@ -44,6 +46,7 @@ class ChatClient:
         system_prompt: str | None = None,
         temperature: float = 0.0,
         retries: int = 2,
+        stream: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -52,6 +55,7 @@ class ChatClient:
         self.system_prompt = system_prompt
         self.temperature = temperature
         self.retries = retries
+        self.stream = stream
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         data = json.dumps(payload).encode("utf-8")
@@ -85,13 +89,117 @@ class ChatClient:
         assert last_error is not None
         raise last_error
 
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}),
+        }
+
+    def _chat_stream(self, messages: list[dict[str, str]]) -> dict[str, Any]:
+        """Stream a chat completion (SSE), recording TTFT and tool calls.
+
+        Retries apply only until the first byte arrives; once tokens are
+        flowing a failure is reported rather than silently restarted.
+        """
+        payload = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        data = json.dumps(payload).encode("utf-8")
+        last_error: ApiError | None = None
+        for attempt in range(self.retries + 1):
+            request = urllib.request.Request(
+                f"{self.base_url}/chat/completions",
+                data=data, headers=self._headers(), method="POST",
+            )
+            start = time.perf_counter()
+            try:
+                response = urllib.request.urlopen(request, timeout=self.timeout)
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace")[:300]
+                if exc.code in (401, 403):
+                    raise ApiError(
+                        "auth", f"HTTP {exc.code} authentication failed: {body}"
+                    ) from exc
+                kind = "rate_limit" if exc.code == 429 else "server"
+                last_error = ApiError(kind, f"HTTP {exc.code}: {body}")
+                if attempt < self.retries:
+                    time.sleep(min(2**attempt, 8))
+                    continue
+                raise last_error from exc
+            except (urllib.error.URLError, TimeoutError) as exc:
+                last_error = ApiError("network", f"network error: {exc}")
+                if attempt < self.retries:
+                    time.sleep(min(2**attempt, 8))
+                    continue
+                raise last_error from exc
+
+            ttft_ms: float | None = None
+            chunks: list[str] = []
+            tool_parts: dict[int, dict[str, Any]] = {}
+            usage: dict[str, Any] = {}
+            with response:
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_text = line[len("data:"):].strip()
+                    if data_text == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(data_text)
+                    except json.JSONDecodeError:
+                        continue
+                    if event.get("usage"):
+                        usage = event["usage"]
+                    choices = event.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    content = delta.get("content")
+                    if content:
+                        if ttft_ms is None:
+                            ttft_ms = (time.perf_counter() - start) * 1000
+                        chunks.append(str(content))
+                    for part in delta.get("tool_calls") or []:
+                        if ttft_ms is None:
+                            ttft_ms = (time.perf_counter() - start) * 1000
+                        index = int(part.get("index", len(tool_parts)))
+                        slot = tool_parts.setdefault(
+                            index, {"name": "", "arguments": ""}
+                        )
+                        fn = part.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            slot["arguments"] += str(fn["arguments"])
+            latency_ms = (time.perf_counter() - start) * 1000
+            return {
+                "output": "".join(chunks),
+                "latency_ms": latency_ms,
+                "ttft_ms": ttft_ms,
+                "tool_calls": normalize_tool_calls(
+                    [tool_parts[i] for i in sorted(tool_parts)]
+                ),
+                "prompt_tokens": usage.get("prompt_tokens"),
+                "completion_tokens": usage.get("completion_tokens"),
+            }
+        assert last_error is not None
+        raise last_error
+
+
     def chat(self, user_input: str) -> dict[str, Any]:
         return self.chat_messages(
             case_messages({"input": user_input}, self.system_prompt)
         )
 
     def chat_messages(self, messages: list[dict[str, str]]) -> dict[str, Any]:
-        """Return {output, latency_ms, prompt_tokens, completion_tokens}."""
+        """Return output/latency/ttft/tool_calls/token usage for one case."""
+        if self.stream:
+            return self._chat_stream(messages)
         start = time.perf_counter()
         data = self._post(
             "/chat/completions",
@@ -99,13 +207,16 @@ class ChatClient:
         )
         latency_ms = (time.perf_counter() - start) * 1000
         try:
-            output = data["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
+            message = data["choices"][0]["message"]
+            output = message.get("content") or ""
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ApiError("bad_response", f"unexpected response shape: {str(data)[:300]}") from exc
         usage = data.get("usage") or {}
         return {
             "output": output,
             "latency_ms": latency_ms,
+            "ttft_ms": None,
+            "tool_calls": normalize_tool_calls(message.get("tool_calls") or []),
             "prompt_tokens": usage.get("prompt_tokens"),
             "completion_tokens": usage.get("completion_tokens"),
         }
@@ -136,6 +247,7 @@ def run_with_http(
     pricing: Pricing | None = None,
     embedder: Embedder | None = None,
     workers: int = 1,
+    plugins: dict[str, PluginCheck] | None = None,
 ) -> list[CaseResult]:
     def run_one(case: dict[str, Any]) -> CaseResult:
         case_id = str(case.get("id", ""))
@@ -152,6 +264,9 @@ def run_with_http(
             prompt_tokens=answer["prompt_tokens"],
             completion_tokens=answer["completion_tokens"],
             pricing=pricing,
+            ttft_ms=answer.get("ttft_ms"),
+            tool_calls=answer.get("tool_calls") or [],
+            plugins=plugins,
         )
 
     if workers <= 1:

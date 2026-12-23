@@ -1,14 +1,25 @@
-"""Render evaluation results as JSON, Markdown, or a standalone HTML page."""
+"""Render evaluation results as JSON, Markdown, HTML, or JUnit XML."""
 from __future__ import annotations
 
 import html
 import json
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 from .core import CaseResult, summarize
+from .redact import redact_results
 
 
-def to_json(results: list[CaseResult], comparison: dict[str, Any] | None = None) -> str:
+def _maybe_redact(results: list[CaseResult], redact: bool) -> list[CaseResult]:
+    return redact_results(results) if redact else results
+
+
+def to_json(
+    results: list[CaseResult],
+    comparison: dict[str, Any] | None = None,
+    redact: bool = False,
+) -> str:
+    results = _maybe_redact(results, redact)
     payload: dict[str, Any] = {
         "summary": summarize(results),
         "comparison": comparison,
@@ -17,6 +28,8 @@ def to_json(results: list[CaseResult], comparison: dict[str, Any] | None = None)
                 "id": r.case_id,
                 "passed": r.passed,
                 "latency_ms": r.latency_ms,
+                "ttft_ms": r.ttft_ms,
+                "tool_calls": r.tool_calls,
                 "prompt_tokens": r.prompt_tokens,
                 "completion_tokens": r.completion_tokens,
                 "cost": r.cost,
@@ -32,7 +45,12 @@ def to_json(results: list[CaseResult], comparison: dict[str, Any] | None = None)
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def to_markdown(results: list[CaseResult], comparison: dict[str, Any] | None = None) -> str:
+def to_markdown(
+    results: list[CaseResult],
+    comparison: dict[str, Any] | None = None,
+    redact: bool = False,
+) -> str:
+    results = _maybe_redact(results, redact)
     s = summarize(results)
     lines = [
         "# agent-check report",
@@ -40,6 +58,7 @@ def to_markdown(results: list[CaseResult], comparison: dict[str, Any] | None = N
         (f"- Total: {s['total']}  Passed: {s['passed']}  Failed: {s['failed']}  "
         f"Pass rate: {s['pass_rate']:.1%}"),
         f"- Avg latency: {s['avg_latency_ms']} ms  Max latency: {s['max_latency_ms']} ms",
+        f"- Avg TTFT: {s['avg_ttft_ms']} ms  Max TTFT: {s['max_ttft_ms']} ms",
         (f"- Tokens: {s['total_tokens']} (prompt {s['prompt_tokens']} + completion {s['completion_tokens']})  "
         f"Total cost: {s['total_cost']}  Avg cost/case: {s['avg_cost_per_case']}"),
         "",
@@ -64,7 +83,12 @@ def to_markdown(results: list[CaseResult], comparison: dict[str, Any] | None = N
     return "\n".join(lines) + "\n"
 
 
-def to_html(results: list[CaseResult], comparison: dict[str, Any] | None = None) -> str:
+def to_html(
+    results: list[CaseResult],
+    comparison: dict[str, Any] | None = None,
+    redact: bool = False,
+) -> str:
+    results = _maybe_redact(results, redact)
     s = summarize(results)
     rows = []
     for r in results:
@@ -122,6 +146,7 @@ pre{{white-space:pre-wrap;margin:0;font-size:12px;color:#57606a}}
 <div class="card"><b>{s['passed']}/{s['total']}</b>cases passed</div>
 <div class="card"><b>{s['avg_latency_ms']}</b>avg latency (ms)</div>
 <div class="card"><b>{s['max_latency_ms']}</b>max latency (ms)</div>
+<div class="card"><b>{s['avg_ttft_ms']}</b>avg TTFT (ms)</div>
 <div class="card"><b>{s['total_tokens']}</b>total tokens</div>
 <div class="card"><b>{s['total_cost']}</b>total cost</div>
 </div>
@@ -143,3 +168,47 @@ function searchRows(q){{q=q.toLowerCase();document.querySelectorAll('tbody tr').
 r.style.display=r.textContent.toLowerCase().includes(q)?'':'none';}});}}
 </script></body></html>
 """
+
+
+def to_junit(
+    results: list[CaseResult],
+    comparison: dict[str, Any] | None = None,
+    redact: bool = False,
+) -> str:
+    """Standard JUnit XML for Jenkins/GitLab/Azure CI test reporting."""
+    results = _maybe_redact(results, redact)
+    s = summarize(results)
+    total_time = sum((r.latency_ms or 0) for r in results) / 1000
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        "<testsuites>",
+        (
+            f'  <testsuite name="agent-check" tests="{s["total"]}" '
+            f'failures="{s["failed"]}" errors="0" skipped="0" '
+            f'time="{total_time:.3f}">'
+        ),
+    ]
+    for r in results:
+        case_time = (r.latency_ms or 0) / 1000
+        attrs = (
+            f'name="{xml_escape(r.case_id, {chr(34): "&quot;"})}" '
+            f'classname="agent-check" time="{case_time:.3f}"'
+        )
+        if r.passed:
+            lines.append(f"    <testcase {attrs}/>")
+            continue
+        messages = [f"{c.type}: {c.detail}" for c in r.checks if not c.passed]
+        if r.error:
+            messages.append(r.error)
+        message = "; ".join(messages) or "failed"
+        body = message
+        if r.output:
+            body += f"\n\nOutput:\n{r.output}"
+        lines.append(f"    <testcase {attrs}>")
+        lines.append(
+            f'      <failure message="{xml_escape(message, {chr(34): "&quot;"})}">'
+            f"{xml_escape(body)}</failure>"
+        )
+        lines.append("    </testcase>")
+    lines += ["  </testsuite>", "</testsuites>"]
+    return "\n".join(lines) + "\n"

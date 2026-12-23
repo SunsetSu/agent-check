@@ -21,6 +21,9 @@ from typing import Any
 Judge = Callable[[dict[str, Any], str, dict[str, Any]], "tuple[bool, str]"]
 # An embedder takes a text and returns a vector.
 Embedder = Callable[[str], list[float]]
+# A plugin check takes (case, output, context) and returns (passed, message)
+# or a plain bool. Context carries check/latency_ms/ttft_ms/tool_calls.
+PluginCheck = Callable[[dict[str, Any], str, dict[str, Any]], Any]
 
 
 @dataclass
@@ -41,6 +44,8 @@ class CaseResult:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     cost: float | None = None
+    ttft_ms: float | None = None
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -98,6 +103,114 @@ def text_similarity(a: str, b: str) -> float:
     return round(dot / norm, 4) if norm else 0.0
 
 
+def normalize_tool_calls(raw: Any) -> list[dict[str, Any]]:
+    """Normalize tool calls from answers files or OpenAI-style responses.
+
+    Accepts items like {"name": ..., "arguments": {...}},
+    {"function": {"name": ..., "arguments": "{\"x\": 1}"}} (OpenAI wire
+    format, arguments as a JSON string), {"name": ..., "args"/"input": ...},
+    or plain name strings. Returns [{"name": str, "arguments": dict}].
+    """
+    calls: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return calls
+    for item in raw:
+        if isinstance(item, str):
+            calls.append({"name": item, "arguments": {}})
+            continue
+        if not isinstance(item, dict):
+            continue
+        fn: dict[str, Any] = item["function"] if isinstance(item.get("function"), dict) else {}
+        name = str(item.get("name") or fn.get("name") or "")
+        args: Any = None
+        for key in ("arguments", "args", "input", "parameters"):
+            if key in item:
+                args = item[key]
+                break
+            if key in fn:
+                args = fn[key]
+                break
+        if isinstance(args, str):
+            try:
+                args = json.loads(args) if args.strip() else {}
+            except json.JSONDecodeError:
+                args = {"_raw": args}
+        if not isinstance(args, dict):
+            args = {} if args is None else {"_value": args}
+        calls.append({"name": name, "arguments": args})
+    return calls
+
+
+def _is_subset(expected: Any, actual: Any) -> bool:
+    """True when expected is contained in actual (dicts match by subset)."""
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(
+            key in actual and _is_subset(val, actual[key])
+            for key, val in expected.items()
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(expected) == len(actual)
+            and all(_is_subset(e, a) for e, a in zip(expected, actual))
+        )
+    return bool(expected == actual)
+
+
+def _tool_call_matches(expected: dict[str, Any], actual: dict[str, Any]) -> bool:
+    if expected.get("name") and expected["name"] != actual.get("name"):
+        return False
+    expected_args = expected.get("arguments") or {}
+    return _is_subset(expected_args, actual.get("arguments") or {})
+
+
+def check_tool_calls(
+    expected_raw: Any, actual_raw: Any, mode: str = "exact"
+) -> tuple[bool, str]:
+    """Compare an expected tool-call trajectory with the actual one.
+
+    Modes: "exact" (same calls, same order), "subsequence" (expected calls
+    appear in order, extra actual calls allowed), "set" (same calls in any
+    order). Expected arguments match by subset, so a case only pins the
+    arguments it cares about.
+    """
+    expected = normalize_tool_calls(expected_raw)
+    actual = normalize_tool_calls(actual_raw)
+    names = lambda calls: [c["name"] for c in calls]
+    if mode == "exact":
+        ok = len(expected) == len(actual) and all(
+            _tool_call_matches(e, a) for e, a in zip(expected, actual)
+        )
+    elif mode == "subsequence":
+        pos = 0
+        for call in actual:
+            if pos < len(expected) and _tool_call_matches(expected[pos], call):
+                pos += 1
+        ok = pos == len(expected)
+    elif mode == "set":
+        remaining = list(actual)
+        ok = len(expected) == len(actual)
+        if ok:
+            for exp in expected:
+                hit = next(
+                    (i for i, act in enumerate(remaining)
+                     if _tool_call_matches(exp, act)),
+                    None,
+                )
+                if hit is None:
+                    ok = False
+                    break
+                remaining.pop(hit)
+    else:
+        return False, f"unknown tool_calls mode: {mode!r} (exact/subsequence/set)"
+    if ok:
+        return True, f"tool calls {names(actual)} match ({mode})"
+    return False, (
+        f"tool calls mismatch ({mode}): expected {names(expected)}, "
+        f"got {names(actual)}"
+    )
+
+
 def _check(
     check: dict[str, Any],
     case: dict[str, Any],
@@ -105,7 +218,9 @@ def _check(
     latency_ms: float | None,
     judge: Judge | None,
     embedder: Embedder | None = None,
+    context: dict[str, Any] | None = None,
 ) -> CheckResult:
+    context = context or {}
     kind = str(check.get("type", "")).strip()
     value = check.get("value")
     try:
@@ -169,12 +284,38 @@ def _check(
                 kind, score >= threshold,
                 f"embedding similarity {score:.2f} (threshold {threshold:.2f})",
             )
+        if kind == "tool_calls":
+            expected_calls: Any = check.get("expected", value)
+            if expected_calls is None:
+                return CheckResult(kind, False, "tool_calls check needs 'expected'")
+            passed, detail = check_tool_calls(
+                expected_calls, context.get("tool_calls") or [],
+                str(check.get("mode", "exact")),
+            )
+            return CheckResult(kind, passed, detail)
+        if kind == "max_ttft_ms":
+            limit = float(str(value))
+            ttft: Any = context.get("ttft_ms")
+            if ttft is None:
+                return CheckResult(kind, False, "ttft not recorded (needs --stream)")
+            ok = float(ttft) <= limit
+            return CheckResult(
+                kind, ok, "" if ok else f"ttft {float(ttft):.0f}ms > {limit:.0f}ms"
+            )
         if kind == "llm_judge":
             if judge is None:
                 return CheckResult(
                     kind, False, "llm_judge check needs a judge model (--judge-model)"
                 )
             passed, detail = judge(case, output, check)
+            return CheckResult(kind, passed, detail)
+        plugins = context.get("plugins") or {}
+        if kind in plugins:
+            result = plugins[kind](case, output, {**context, "check": check})
+            if isinstance(result, tuple):
+                passed, detail = bool(result[0]), str(result[1] if len(result) > 1 else "")
+            else:
+                passed, detail = bool(result), ""
             return CheckResult(kind, passed, detail)
         return CheckResult(kind or "unknown", False, f"unknown check type: {kind!r}")
     except Exception as exc:  # noqa: BLE001 - a broken check is a failed check, never a crash
@@ -190,8 +331,21 @@ def evaluate_case(
     prompt_tokens: int | None = None,
     completion_tokens: int | None = None,
     pricing: Pricing | None = None,
+    ttft_ms: float | None = None,
+    tool_calls: list[dict[str, Any]] | None = None,
+    plugins: dict[str, PluginCheck] | None = None,
 ) -> CaseResult:
-    checks = [_check(c, case, output, latency_ms, judge, embedder) for c in case.get("checks", [])]
+    normalized_calls = normalize_tool_calls(tool_calls or [])
+    context: dict[str, Any] = {
+        "latency_ms": latency_ms,
+        "ttft_ms": ttft_ms,
+        "tool_calls": normalized_calls,
+        "plugins": plugins or {},
+    }
+    checks = [
+        _check(c, case, output, latency_ms, judge, embedder, context)
+        for c in case.get("checks", [])
+    ]
     return CaseResult(
         case_id=str(case.get("id", "")),
         passed=all(c.passed for c in checks),
@@ -201,6 +355,8 @@ def evaluate_case(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         cost=pricing.cost(prompt_tokens, completion_tokens) if pricing else None,
+        ttft_ms=ttft_ms,
+        tool_calls=normalized_calls,
     )
 
 
@@ -210,6 +366,7 @@ def run_with_answers(
     judge: Judge | None = None,
     pricing: Pricing | None = None,
     embedder: Embedder | None = None,
+    plugins: dict[str, PluginCheck] | None = None,
 ) -> list[CaseResult]:
     by_id = {str(a.get("id", "")): a for a in answers}
     results: list[CaseResult] = []
@@ -233,6 +390,11 @@ def run_with_answers(
                     "completion_tokens", usage.get("completion_tokens")
                 ),
                 pricing=pricing,
+                ttft_ms=(
+                    float(answer["ttft_ms"]) if answer.get("ttft_ms") is not None else None
+                ),
+                tool_calls=answer.get("tool_calls") or [],
+                plugins=plugins,
             )
         )
     return results
@@ -244,6 +406,7 @@ def run_with_command(
     timeout: float = 60.0,
     judge: Judge | None = None,
     embedder: Embedder | None = None,
+    plugins: dict[str, PluginCheck] | None = None,
 ) -> list[CaseResult]:
     """Run a shell command per case; the case input is passed on stdin."""
     results: list[CaseResult] = []
@@ -267,7 +430,8 @@ def run_with_command(
                                error=f"command exited {proc.returncode}: {proc.stderr.strip()[:300]}")
                 )
                 continue
-            results.append(evaluate_case(case, proc.stdout.strip(), latency_ms, judge=judge, embedder=embedder))
+            results.append(evaluate_case(case, proc.stdout.strip(), latency_ms, judge=judge,
+                                          embedder=embedder, plugins=plugins))
         except subprocess.TimeoutExpired:
             results.append(CaseResult(case_id, False, error=f"command timed out after {timeout}s"))
     return results
@@ -280,6 +444,7 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
     prompt_tokens = sum(r.prompt_tokens or 0 for r in results)
     completion_tokens = sum(r.completion_tokens or 0 for r in results)
     costs = [r.cost for r in results if r.cost is not None]
+    ttfts = [r.ttft_ms for r in results if r.ttft_ms is not None]
     return {
         "total": total,
         "passed": passed,
@@ -292,6 +457,8 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
         "total_tokens": (prompt_tokens + completion_tokens) or None,
         "total_cost": round(sum(costs), 6) if costs else None,
         "avg_cost_per_case": round(sum(costs) / len(costs), 6) if costs else None,
+        "avg_ttft_ms": round(sum(ttfts) / len(ttfts), 1) if ttfts else None,
+        "max_ttft_ms": round(max(ttfts), 1) if ttfts else None,
     }
 
 
