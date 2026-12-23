@@ -44,7 +44,7 @@ same golden set.
 ## Quick start
 
 ```bash
-pip install sunset-agent-check
+pip install jokerlei-agent-check
 # or from source:
 pip install -e .
 
@@ -129,7 +129,7 @@ docker run --rm -v "$PWD:/work" -w /work agent-check \
 ## Development
 
 ```bash
-pip install sunset-agent-check
+pip install jokerlei-agent-check
 # or from source:
 pip install -e . pytest
 pytest -q

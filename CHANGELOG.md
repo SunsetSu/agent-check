@@ -2,7 +2,7 @@
 
 ## 0.3.0 - 2026-12-23
 
-- PyPI distribution name is `sunset-agent-check` (`agent-check` was too
+- PyPI distribution name is `jokerlei-agent-check` (`agent-check` was too
   similar to an existing PyPI project); the CLI command stays `agent-check`
 
 - Concurrent HTTP execution (`--workers`) with retry/backoff on
