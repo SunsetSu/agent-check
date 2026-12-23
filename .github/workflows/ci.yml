@@ -16,7 +16,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: pip install -e . pytest
+        run: pip install -e . pytest ruff mypy
+      - name: Lint
+        run: ruff check src tests
+      - name: Type check
+        run: mypy src
       - name: Test
         run: pytest -q
       - name: Smoke test the CLI on the examples
