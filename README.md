@@ -52,6 +52,10 @@ same golden set.
 - 🔌 Custom checks: `--plugin checks.py` loads your own check functions
 - 🕶️ PII redaction: `--redact` masks emails, phone/ID/bank-card numbers
   in every report format
+- 📊 Multi-model matrix: `agent-check compare-models` runs one golden set
+  across models — pass rate, latency, TTFT, tokens, cost, failed cases
+- 🎲 Flaky detection: `--repeat N` repeats each case, reports per-case
+  stability, and `--max-flaky-rate` gates CI on flakiness
 - 🚦 CI-friendly exit code with `--min-pass-rate`
 - 🐳 Dockerfile included; zero runtime dependencies (Python ≥ 3.10 stdlib)
 
@@ -176,6 +180,44 @@ hash, so dataset changes are visible in the trend. `--redact` masks
 emails, Chinese mobile/ID numbers, and bank cards in all report formats
 (best-effort regex, off by default).
 
+## Compare models side by side
+
+```bash
+agent-check compare-models cases.jsonl \
+  --models gpt-4o-mini,deepseek-chat,qwen-plus \
+  --stream --workers 4 \
+  --price gpt-4o-mini=0.00015/0.0006 \
+  --json matrix.json --md matrix.md
+```
+
+Same golden set, every model lined up: pass rate, avg latency, avg TTFT,
+tokens, total cost (per-model `--price MODEL=IN/OUT` per 1K tokens, or
+unified `--price-*-per-1k`), and each model's failed cases. The best model
+(highest pass rate; ties by cost, then latency) is called out, and
+`--min-pass-rate` can gate CI on it.
+
+## Flaky detection
+
+LLM outputs wobble — a case that passed once may fail next run:
+
+```bash
+agent-check run cases.jsonl --model gpt-4o-mini \
+  --repeat 5 --max-flaky-rate 0.05 --json report.json
+```
+
+Each case runs N times; a case passes only if every run passes. Reports
+show per-case pass count, flaky flag, and stability, plus summary flaky
+rate and average stability. `--max-flaky-rate` fails CI when too many
+cases are flaky. `--repeat 1` (default) behaves exactly as before.
+
+## How it compares
+
+Promptfoo, DeepEval, and Ragas are mature and stronger in breadth, metric
+depth, and RAG-specific evaluation. agent-check trades that for zero
+dependencies, trajectory checks, and a five-minute CI gate. Honest
+side-by-side: [docs/comparison.md](docs/comparison.md). Full docs:
+[docs/index.html](docs/index.html) (GitHub Pages-ready).
+
 ## Use it in CI
 
 ```yaml
@@ -217,6 +259,10 @@ pytest -q
 - [x] Tool-call trajectory checks for Agents
 - [x] JUnit XML reports, config file, run history, plugin checks,
   streaming TTFT, PII redaction
+- [x] Multi-model matrix comparison (`compare-models`)
+- [x] Flaky detection (`--repeat`, stability, `--max-flaky-rate` gate)
+- [x] Docs site (`docs/index.html`) and honest comparison page
+  (`docs/comparison.md`)
 
 ## Use case
 

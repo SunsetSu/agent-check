@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.0 - 2026-12-23
+
+- Multi-model matrix comparison: new `agent-check compare-models`
+  subcommand runs the same golden set against several models
+  (`--models a,b,c`) on one OpenAI-compatible endpoint and reports pass
+  rate, avg latency, avg TTFT (`--stream`), tokens, total cost, and
+  failed cases per model, with a best-model callout; per-model pricing
+  via repeatable `--price MODEL=IN/OUT` (per 1K tokens) or unified
+  `--price-*-per-1k`; `--json`/`--md` comparison reports, `--workers`,
+  judge/embedding/plugin/`--redact` support, `--min-pass-rate` CI gate
+  on the best model
+- Flaky detection: `run --repeat N` executes each case N times and
+  aggregates strictly (a case passes only if every run passes);
+  per-case runs/pass_count/pass_rate/flaky/stability and summary
+  flaky_count/flaky_rate/avg_stability in terminal, JSON, Markdown,
+  HTML, and JUnit reports; `--max-flaky-rate` CI gate; `repeat` and
+  `max_flaky_rate` also configurable in `agent-check.toml`;
+  `--repeat 1` behavior unchanged
+- Docs site: `docs/index.html`, a zero-dependency static page (inline
+  CSS, dark-mode aware, mobile friendly, demo GIF) covering install,
+  checks, trajectories, model comparison, flaky detection, config,
+  history, plugins, TTFT, redaction, and CI; ready for GitHub Pages
+  from the `docs/` folder
+- Honest comparison page `docs/comparison.md` (agent-check vs
+  Promptfoo vs DeepEval vs Ragas), linked from the README
+
 ## 0.4.0 - 2026-12-23
 
 - Tool-call trajectory checks (`tool_calls`): exact / subsequence / set
