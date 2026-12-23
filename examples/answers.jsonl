@@ -1,0 +1,4 @@
+{"id": "report-total", "output": "测算完成：单价 320 元 × 数量 4，总价为 1280 元。", "latency_ms": 820}
+{"id": "report-json", "output": "{\"total\": 1280, \"currency\": \"CNY\"}", "latency_ms": 640}
+{"id": "no-hallucinated-city", "output": "该岗位的工作地点在上海。", "latency_ms": 410}
+{"id": "structured-summary", "output": "1. 明确目标用户与使用场景；2. 梳理核心功能与数据来源；3. 约定验收标准与交付时间。", "latency_ms": 930}

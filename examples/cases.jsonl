@@ -1,0 +1,4 @@
+{"id": "report-total", "input": "根据客户需求生成测算报告，单价 320 元，数量 4，给出总价", "checks": [{"type": "numeric_tolerance", "expected": 1280, "tolerance": 0.01}, {"type": "contains", "value": "元"}, {"type": "max_latency_ms", "value": 5000}]}
+{"id": "report-json", "input": "以 JSON 返回测算结果，包含 total 和 currency", "checks": [{"type": "json_keys", "value": ["total", "currency"]}]}
+{"id": "no-hallucinated-city", "input": "介绍这个上海岗位的工作地点", "checks": [{"type": "contains", "value": "上海"}, {"type": "not_contains", "value": "北京"}]}
+{"id": "structured-summary", "input": "用三点总结这份需求", "checks": [{"type": "regex", "value": "1[.、].*2[.、].*3[.、]"}, {"type": "min_length", "value": 30}]}
