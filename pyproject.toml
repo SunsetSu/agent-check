@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-check"
+version = "0.1.0"
+description = "Golden-set acceptance testing for LLM/Agent outputs: deterministic checks, latency, and HTML/Markdown/JSON reports."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "JokerLEI (SunsetSu)" }]
+keywords = ["llm", "agent", "evaluation", "testing", "golden-set", "acceptance"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.scripts]
+agent-check = "agent_check.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

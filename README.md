@@ -1,1 +1,117 @@
-# agent-check
+# agent-check ✅
+
+**Golden-set acceptance testing for LLM / Agent outputs.**
+
+> “能跑”不等于“正确”。AI 生成的代码和回答，默认不可信，直到被测试证明。
+
+`agent-check` is a tiny, dependency-free Python CLI that checks model/agent
+outputs against a golden set of cases with deterministic assertions, measures
+latency, and produces JSON / Markdown / HTML reports you can gate CI on.
+
+It was built for a simple workflow: **you define the spec and the acceptance
+criteria, the AI writes the implementation, and this tool verifies the result**
+— every prompt change, model swap, or refactor gets re-checked against the
+same golden set.
+
+## Features
+
+- 📋 Golden cases in JSONL: input + a list of checks per case
+- 🔍 Deterministic checks: `contains`, `not_contains`, `equals`, `regex`,
+  `json_keys`, `numeric_tolerance`, `min_length`, `max_latency_ms`
+- ▶️ Two runners: evaluate saved answers, or run any shell command per case
+  (input on stdin, stdout is the output) — wrap your Agent, a script, or an
+  API call
+- 📊 Reports in JSON, Markdown, and a standalone HTML page
+- 🚦 CI-friendly exit code with `--min-pass-rate`
+- 🐳 Dockerfile included; zero runtime dependencies (Python ≥ 3.10 stdlib)
+
+## Quick start
+
+```bash
+pip install -e .
+
+# Evaluate saved answers against the golden set
+agent-check run examples/cases.jsonl \
+  --answers examples/answers.jsonl \
+  --html report.html --md report.md --json report.json
+
+# Or run your own agent/script per case (input via stdin)
+agent-check run examples/cases.jsonl --cmd "python my_agent.py"
+```
+
+Output:
+
+```text
+[PASS] report-total
+[PASS] report-json
+[PASS] no-hallucinated-city
+[PASS] structured-summary
+
+4/4 passed (100.0%), avg latency 700.0 ms
+```
+
+## Golden cases
+
+One JSON object per line:
+
+```json
+{"id": "report-total", "input": "单价 320 元，数量 4，给出总价", "checks": [
+  {"type": "numeric_tolerance", "expected": 1280, "tolerance": 0.01},
+  {"type": "contains", "value": "元"},
+  {"type": "max_latency_ms", "value": 5000}
+]}
+```
+
+Answers file (when using `--answers`), one per line:
+
+```json
+{"id": "report-total", "output": "总价为 1280 元。", "latency_ms": 820}
+```
+
+## Check types
+
+| Type | Meaning |
+| --- | --- |
+| `contains` / `not_contains` | substring must / must not appear |
+| `equals` | trimmed output equals `value` |
+| `regex` | output matches the regular expression |
+| `json_keys` | output parses as JSON and contains all listed keys |
+| `numeric_tolerance` | some number in the output is within `tolerance` of `expected` |
+| `min_length` | output length at least `value` characters |
+| `max_latency_ms` | recorded latency at most `value` ms |
+
+## Use it in CI
+
+```yaml
+- run: pip install -e .
+- run: agent-check run cases.jsonl --cmd "python my_agent.py" --min-pass-rate 0.95 --html report.html
+```
+
+The step fails when the pass rate drops below your threshold, so prompt or
+model changes can't silently regress quality.
+
+## Docker
+
+```bash
+docker build -t agent-check .
+docker run --rm -v "$PWD:/work" -w /work agent-check \
+  run examples/cases.jsonl --answers examples/answers.jsonl
+```
+
+## Development
+
+```bash
+pip install -e . pytest
+pytest -q
+```
+
+## Roadmap
+
+- [ ] OpenAI-compatible HTTP runner (base URL + model + API key via env)
+- [ ] Cost tracking per case (tokens × price)
+- [ ] Baseline comparison: diff two reports and flag regressions
+- [ ] Semantic similarity check (embedding-based, optional dependency)
+
+## License
+
+MIT © JokerLEI (SunsetSu)
