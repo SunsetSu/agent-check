@@ -44,6 +44,8 @@ same golden set.
 ## Quick start
 
 ```bash
+pip install sunset-agent-check
+# or from source:
 pip install -e .
 
 # Evaluate saved answers against the golden set
@@ -127,6 +129,8 @@ docker run --rm -v "$PWD:/work" -w /work agent-check \
 ## Development
 
 ```bash
+pip install sunset-agent-check
+# or from source:
 pip install -e . pytest
 pytest -q
 ```

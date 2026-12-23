@@ -2,6 +2,9 @@
 
 ## 0.3.0 - 2026-12-23
 
+- PyPI distribution name is `sunset-agent-check` (`agent-check` was too
+  similar to an existing PyPI project); the CLI command stays `agent-check`
+
 - Concurrent HTTP execution (`--workers`) with retry/backoff on
   rate-limit, server, and network errors (`--retries`); classified API
   errors (auth / rate_limit / server / network / bad_response)

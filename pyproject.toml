@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-check"
+name = "sunset-agent-check"
 version = "0.3.0"
 description = "Zero-dependency golden-set acceptance testing for LLM/Agent outputs. Five minutes to your first CI gate: HTTP runner, LLM-as-judge, cost tracking, baseline regression checks."
 readme = "README.md"
