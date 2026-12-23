@@ -1,0 +1,1 @@
+{"id": "multiturn-city", "messages": [{"role": "user", "content": "我下周去上海出差"}, {"role": "assistant", "content": "好的，需要我帮您规划行程吗？"}, {"role": "user", "content": "我刚才说去哪个城市？只回答城市名"}], "checks": [{"type": "contains", "value": "上海"}, {"type": "not_contains", "value": "北京"}]}

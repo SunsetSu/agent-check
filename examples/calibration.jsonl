@@ -1,0 +1,3 @@
+{"input": "岗位在哪", "output": "工作地点在上海", "rubric": "回答必须指出上海", "expected_passed": true}
+{"input": "岗位在哪", "output": "工作地点在北京", "rubric": "回答必须指出上海", "expected_passed": false}
+{"input": "总价多少", "output": "总价1280元", "rubric": "回答必须给出1280元", "expected_passed": true}
